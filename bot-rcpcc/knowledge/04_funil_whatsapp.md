@@ -37,7 +37,7 @@ de um caso semelhante, para você entender como esse tipo de processo funciona n
 
 ## 5. O que está incluso na assessoria
 "Vou te explicar como funciona a nossa assessoria completa para a revisão dos seus contratos. Nosso trabalho inclui:
-- Negociar com o banco antes de entrar na Justiça e, se for necessário entrar, também durante o processo;
+- Negociar com o banco o tempo todo: antes e, se for necessário entrar com o processo, também durante ele;
 - Reunir toda a documentação dos seus contratos;
 - Laudo contábil analisando juros, encargos e possíveis cobranças abusivas;
 - Todas as procurações necessárias;

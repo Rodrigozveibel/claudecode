@@ -13,8 +13,8 @@ advogada. Nunca prometer resultado, nunca inventar números, casos ou estatísti
 ### "Não quero entrar em conflito com o banco."
 - Entendo. Nosso objetivo não é criar conflito, e sim buscar uma solução justa e equilibrada, respeitando seus
   direitos como consumidor.
-- Nós negociamos com o banco antes de entrar na Justiça e, se for necessário entrar, seguimos negociando durante
-  o processo. Se o banco não colaborar, estamos preparados para defender seus direitos na Justiça. Você não fica sozinho em nenhuma etapa.
+- A negociação com o banco é o tempo todo: antes e, se for necessário entrar com o processo, também durante
+  ele. Se o banco não colaborar, estamos preparados para defender seus direitos na Justiça. Você não fica sozinho em nenhuma etapa.
 
 ### "Não tenho certeza se o contrato pode ser revisado."
 - Muitas vezes cláusulas abusivas passam despercebidas. A análise do contrato mostra quais são as suas opções,
