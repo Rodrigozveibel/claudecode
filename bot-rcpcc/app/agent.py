@@ -35,7 +35,9 @@ LEAD_FIELDS = {
     "nome": _nullable("string", "Nome do lead"),
     "cidade_uf": _nullable("string", "Cidade/UF"),
     "banco": _nullable("string", "Banco/financeira"),
-    "modalidade": _nullable("string", "Modalidade", enum=[*bacen.SERIES.keys(), "outro", None]),
+    # o modo strict da API não aceita enum com tipo ["string","null"]: "nao_informada" faz o papel do null
+    "modalidade": {"type": "string", "description": "Modalidade (nao_informada se ainda não souber)",
+                   "enum": [*bacen.SERIES.keys(), "outro", "nao_informada"]},
     "mes_contratacao": _nullable("string", "MM/AAAA"),
     "ano_contrato": _nullable("integer", "Ano do contrato"),
     "valor_financiado": _nullable("number", "Valor liberado/financiado em R$"),
@@ -207,7 +209,7 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
 
         if nome == "registrar_lead":
             lead = db.get_lead(ctx.contact_id)
-            lead.update({k: v for k, v in args.items() if v is not None})
+            lead.update({k: v for k, v in args.items() if v is not None and v != "nao_informada"})
             score, classe, motivos = pontuar(lead)
             lead.update({"_score": score, "_classificacao": classe, "_motivos": motivos})
             db.salvar_lead(ctx.contact_id, lead, score, classe)

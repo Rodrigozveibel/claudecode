@@ -70,6 +70,20 @@ async def logs(secret: str = "", n: int = 100):
     return {"linhas": list(_LOG_BUFFER)[-n:]}
 
 
+@app.get("/selftest")
+async def selftest(secret: str = ""):
+    """Chama o Claude com o mesmo prompt e ferramentas da Dani (sem Digisac). Custa centavos."""
+    if secret != settings().webhook_secret:
+        raise HTTPException(403)
+    ctx = agent.Contexto(contact_id="selftest", telefone="", service_id=None)
+    try:
+        texto, _ = await agent.responder(ctx, [], [{"type": "text", "text": "[sistema: autoteste técnico; "
+                                                   "responda só 'ok' e não use ferramentas]"}])
+        return {"ok": True, "resposta": texto[:300]}
+    except Exception as e:
+        return {"ok": False, "erro": f"{type(e).__name__}: {e}"[:1500]}
+
+
 @app.get("/leads")
 async def leads(secret: str = ""):
     if secret != settings().webhook_secret:
