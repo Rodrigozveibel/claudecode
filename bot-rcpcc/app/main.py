@@ -194,7 +194,9 @@ async def _atender(cid: str, msgs: list[dict]):
         return
     if conv["fluxo"] != "rcpcc" and s.outras_areas_modo == "silencio":
         return  # só atua em lead do criativo; o resto fica com a equipe
-    if conv["status"] in ("humano", "agendar_manual", "fechado"):
+    # agendar_manual NÃO cala: o lead pergunta "como recebo o link?" e não pode ficar no vácuo.
+    # Quando alguém da equipe responde no ticket, a pausa de 12h assume.
+    if conv["status"] in ("humano", "fechado"):
         log.info("Contato %s com status %s; robô calado", cid, conv["status"])
         return  # equipe já está com o lead
     if conv["status"] == "encerrado":

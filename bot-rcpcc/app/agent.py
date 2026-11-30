@@ -276,7 +276,9 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                                    f"Preferência: {args.get('preferencia')} (online)\n{args['resumo_caso']}")
             await digisac.transferir_ticket(ctx.contact_id, f"Confirmar reunião: {args.get('preferencia')}")
             return json.dumps({"ok": True, "pendente_confirmacao": True,
-                               "instrucao": "Diga que a equipe confirma o horário em breve por aqui."})
+                               "instrucao": "Diga que a equipe confirma o horário exato em breve por aqui mesmo, "
+                                              "e que o link da reunião (Google Meet) chega por aqui no WhatsApp "
+                                              "depois da confirmação. Não invente horário."})
 
         if nome == "calcular_honorarios":
             lead = db.get_lead(ctx.contact_id)

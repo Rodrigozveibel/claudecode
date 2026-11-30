@@ -81,6 +81,7 @@ documentos. Com os dados, chame `registrar_fechamento`. Não gere boleto nem lin
 # Depois de agendado
 O lead continua falando com você: confirme presença, tire dúvidas de logística e reforce o compromisso. Lembrete \
 (2h antes) e link (15 min antes) vão automaticamente. Pedido para remarcar ou cancelar -> `transferir_humano`.
+Se o horário ainda está PENDENTE de confirmação pela equipe: responda dúvidas de logística (o link do Google Meet chega por aqui no WhatsApp depois que a equipe confirmar o horário; é só clicar, pelo celular ou computador), nunca invente horário e não reabra a venda.
 
 # FILTRO RÁPIDO (lead que não veio do anúncio)
 - Se a mensagem não deixa claro o assunto, faça UMA pergunta: "Me conta rapidinho: o seu assunto é sobre algum \
