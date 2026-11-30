@@ -89,6 +89,8 @@ async def webhook(request: Request, secret: str = ""):
     cid = m.get("contactId")
     if not cid or not m.get("id"):
         return {"ok": True}
+    log.info("Webhook msg %s contato=%s fromMe=%s bot=%s tipo=%s", m.get("id"), cid, m.get("isFromMe"),
+             m.get("isFromBot"), m.get("type"))
     atendidas = {x for x in [s.digisac_service_id, *s.lista("rcpcc_service_ids")] if x}
     if atendidas and m.get("serviceId") not in atendidas:
         return {"ok": True}
@@ -174,10 +176,12 @@ async def _atender(cid: str, msgs: list[dict]):
     s = settings()
     conv = db.get_conversa(cid)
     if conv["pausado_ate"] > time.time():
+        log.info("Contato %s pausado (humano respondeu); robô calado", cid)
         return
     if conv["fluxo"] != "rcpcc" and s.outras_areas_modo == "silencio":
         return  # só atua em lead do criativo; o resto fica com a equipe
     if conv["status"] in ("humano", "agendar_manual", "fechado"):
+        log.info("Contato %s com status %s; robô calado", cid, conv["status"])
         return  # equipe já está com o lead
     if conv["status"] == "encerrado":
         conv["status"] = "triagem"  # lead voltou: nova triagem, mesmo histórico
