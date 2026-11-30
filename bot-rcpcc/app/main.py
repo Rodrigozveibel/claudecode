@@ -84,6 +84,20 @@ async def selftest(secret: str = ""):
         return {"ok": False, "erro": f"{type(e).__name__}: {e}"[:1500]}
 
 
+@app.get("/teste-aviso")
+async def teste_aviso(secret: str = ""):
+    """Envia um aviso de teste para ADVOGADO_WHATSAPP e devolve a resposta do Digisac."""
+    s = settings()
+    if secret != s.webhook_secret:
+        raise HTTPException(403)
+    try:
+        r = await digisac.enviar_texto_numero(s.advogado_whatsapp, "*Teste da Dani*\nSe você recebeu esta mensagem, "
+                                              "os avisos de lead estão chegando no seu WhatsApp.")
+        return {"ok": True, "numero": s.advogado_whatsapp, "digisac": r}
+    except Exception as e:
+        return {"ok": False, "numero": s.advogado_whatsapp, "erro": f"{type(e).__name__}: {e}"[:800]}
+
+
 @app.get("/leads")
 async def leads(secret: str = ""):
     if secret != settings().webhook_secret:
