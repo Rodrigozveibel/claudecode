@@ -74,6 +74,21 @@ def _strict(name: str, desc: str, props: dict) -> dict:
     }
 
 
+def _livre(name: str, desc: str, props: dict) -> dict:
+    """Ferramenta sem modo strict: a API limita a 16 os campos anuláveis em ferramentas strict.
+    Campos anuláveis viram opcionais (o que vier ausente é tratado como null em executar_tool)."""
+    simples, obrig = {}, []
+    for k, v in props.items():
+        v = dict(v)
+        if isinstance(v.get("type"), list):
+            v["type"] = [t for t in v["type"] if t != "null"][0]
+        else:
+            obrig.append(k)
+        simples[k] = v
+    return {"name": name, "description": desc,
+            "input_schema": {"type": "object", "properties": simples, "required": obrig}}
+
+
 TOOLS = [
     _strict("analisar_taxa",
             "Compara a taxa do contrato com a média do BACEN da modalidade no mês da contratação. "
@@ -86,8 +101,8 @@ TOOLS = [
                 "parcela": _nullable("number", "R$"),
                 "n_parcelas": _nullable("integer", "total de parcelas"),
             }),
-    _strict("registrar_lead",
-            "Salva a ficha do lead com TODOS os dados conhecidos até agora (null no que não souber) e "
+    _livre("registrar_lead",
+            "Salva a ficha do lead com TODOS os dados conhecidos até agora (omita o que não souber) e "
             "devolve score, classificação (quente/morno/frio/desqualificado) e motivos.",
             LEAD_FIELDS),
     _strict("consultar_horarios", "Lista horários livres na agenda do advogado.", {}),
@@ -108,7 +123,7 @@ TOOLS = [
             "depoimentos, apresentacao (material do escritório) ou checklist (documentos para a ação).",
             {"tipo": {"type": "string", "enum": ["decisao", "depoimentos", "apresentacao", "checklist"]},
              "legenda": _nullable("string", "Texto curto que acompanha o arquivo")}),
-    _strict("registrar_fechamento",
+    _livre("registrar_fechamento",
             "Lead aceitou a proposta: salva os dados do contratante e passa para a equipe emitir contrato, "
             "procuração e cobrança. Chame quando tiver todos os dados (null no que faltar, e peça o resto).",
             {
@@ -195,6 +210,8 @@ async def _enviar_documentos(ctx: Contexto, fechamento: bool) -> list[str]:
 
 
 async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
+    esquema = next((t["input_schema"] for t in TOOLS if t["name"] == nome), {})
+    args = {**{k: None for k in esquema.get("properties", {})}, **(args or {})}
     try:
         if nome == "analisar_taxa":
             r = await bacen.comparar(

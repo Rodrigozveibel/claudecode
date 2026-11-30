@@ -41,7 +41,8 @@ def test_tools_schema_strict_valido():
     from app.agent import TOOLS
     for t in TOOLS:
         s = t["input_schema"]
-        assert set(s["required"]) == set(s["properties"])
+        if t.get("strict"):  # strict exige todos os campos em required
+            assert set(s["required"]) == set(s["properties"])
         json.dumps(t)
 
 

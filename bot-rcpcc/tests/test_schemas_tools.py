@@ -16,3 +16,13 @@ def _percorrer(schema, caminho="") :
 def test_tools_sem_enum_com_tipo_multiplo():
     for t in TOOLS:
         _percorrer(t.get("input_schema", {}), t["name"])
+
+
+def test_limite_de_campos_anulaveis_em_strict():
+    n = 0
+    for t in TOOLS:
+        if t.get("strict"):
+            for v in t["input_schema"]["properties"].values():
+                if isinstance(v.get("type"), list) or "anyOf" in v:
+                    n += 1
+    assert n <= 16, f"{n} campos anuláveis em ferramentas strict (limite da API: 16)"
