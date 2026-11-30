@@ -17,6 +17,28 @@ from .config import settings
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("main")
 
+# últimos registros em memória, para consultar em /logs sem abrir o painel do servidor
+import collections
+import traceback
+
+_LOG_BUFFER: collections.deque = collections.deque(maxlen=300)
+
+
+class _BufferHandler(logging.Handler):
+    def emit(self, record):
+        try:
+            linha = f"{datetime.fromtimestamp(record.created):%d/%m %H:%M:%S} {record.levelname} {record.name}: {record.getMessage()}"
+            if record.exc_info:
+                linha += "\n" + "".join(traceback.format_exception(*record.exc_info))[-1500:]
+            _LOG_BUFFER.append(linha)
+        except Exception:
+            pass
+
+
+_buf = _BufferHandler(level=logging.INFO)
+logging.getLogger().addHandler(_buf)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
 @asynccontextmanager
 async def _lifespan(_app):
     db.conn()
@@ -39,6 +61,13 @@ IMAGEM = {"image/jpeg", "image/png", "image/webp", "image/gif"}
 @app.get("/health")
 async def health():
     return {"ok": True}
+
+
+@app.get("/logs")
+async def logs(secret: str = "", n: int = 100):
+    if secret != settings().webhook_secret:
+        raise HTTPException(403)
+    return {"linhas": list(_LOG_BUFFER)[-n:]}
 
 
 @app.get("/leads")
