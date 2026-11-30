@@ -26,3 +26,13 @@ def test_limite_de_campos_anulaveis_em_strict():
                 if isinstance(v.get("type"), list) or "anyOf" in v:
                     n += 1
     assert n <= 16, f"{n} campos anuláveis em ferramentas strict (limite da API: 16)"
+
+
+def test_historico_sem_thinking_antigo():
+    from app.agent import _sem_thinking
+    h = [{"role": "user", "content": [{"type": "text", "text": "oi"}]},
+         {"role": "assistant", "content": [{"type": "thinking", "thinking": "x", "signature": "s"},
+                                            {"type": "text", "text": "olá"}]}]
+    out = _sem_thinking(h)
+    assert out[1]["content"] == [{"type": "text", "text": "olá"}]
+    assert h[1]["content"][0]["type"] == "thinking"  # não altera o original

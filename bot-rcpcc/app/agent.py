@@ -367,10 +367,25 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
         return json.dumps({"erro": f"falha técnica: {e}. Siga a conversa sem essa informação."})
 
 
+def _sem_thinking(historico: list[dict]) -> list[dict]:
+    """Remove blocos de raciocínio de turnos ANTERIORES. Eles ficam presos à versão do prompt em que foram
+    gerados: quando o prompt muda (atualização do robô), a API recusa a conversa inteira. A API não exige
+    esses blocos em turnos já encerrados."""
+    limpo = []
+    for m in historico:
+        if m.get("role") == "assistant" and isinstance(m.get("content"), list):
+            blocos = [b for b in m["content"] if b.get("type") not in ("thinking", "redacted_thinking")]
+            if not blocos:
+                continue
+            m = {**m, "content": blocos}
+        limpo.append(m)
+    return limpo
+
+
 async def responder(ctx: Contexto, historico: list[dict], conteudo_usuario: list[dict]) -> tuple[str, list[dict]]:
     """Roda o loop de ferramentas. Devolve (texto final para o lead, histórico atualizado)."""
     s = settings()
-    messages = historico + [{"role": "user", "content": conteudo_usuario}]
+    messages = _sem_thinking(historico) + [{"role": "user", "content": conteudo_usuario}]
     system = [{"type": "text", "text": system_prompt(audio.audio_disponivel(), agenda.agenda_configurada()),
                "cache_control": {"type": "ephemeral"}}]
 
