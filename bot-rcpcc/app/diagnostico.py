@@ -9,7 +9,13 @@ from .config import settings
 
 async def main():
     s = settings()
-    print("Claude key:", "ok" if s.anthropic_api_key else "FALTANDO")
+    k = s.anthropic_api_key or ""
+    print("Claude key: tamanho", len(k), "| começa com 'sk-ant-':", k.startswith("sk-ant-"),
+          "| espaços/aspas nas pontas:", k != k.strip().strip('"').strip("'"))
+    async with httpx.AsyncClient(timeout=20) as c:
+        r = await c.get("https://api.anthropic.com/v1/models",
+                        headers={"x-api-key": k, "anthropic-version": "2023-06-01"})
+        print("Claude API:", r.status_code, "ok" if r.status_code == 200 else r.text[:300])
     tok = s.digisac_token or ""
     print("Digisac URL:", repr(s.digisac_api_url))
     print("Digisac token: tamanho", len(tok),
