@@ -3,7 +3,7 @@
 
 ## 1. Abordagem (lead que veio do anúncio)
 "Olá, tudo bem? Aqui é a Dani, do R Zveibel Advogados! Somos especializados em Direito Bancário, com foco em
-REVISÃO DE CONTRATOS BANCÁRIOS. Pode me contar um pouquinho sobre o seu caso? Pode ser por texto ou áudio."
+REVISÃO DE CONTRATOS BANCÁRIOS. Pode me contar um pouquinho sobre o seu caso?"
 
 ## 2. Qualificação (uma pergunta por vez)
 - "Certo, entendi. Você precisa de ajuda para REVISAR SUAS DÍVIDAS BANCÁRIAS. Só preciso fazer mais algumas
@@ -37,6 +37,7 @@ de um caso semelhante, para você entender como esse tipo de processo funciona n
 
 ## 5. O que está incluso na assessoria
 "Vou te explicar como funciona a nossa assessoria completa para a revisão dos seus contratos. Nosso trabalho inclui:
+- Negociar com o banco antes de entrar na Justiça e, se for necessário entrar, também durante o processo;
 - Reunir toda a documentação dos seus contratos;
 - Laudo contábil analisando juros, encargos e possíveis cobranças abusivas;
 - Todas as procurações necessárias;
@@ -56,8 +57,8 @@ encargos continuam correndo." (Responder com o glossário 03_objecoes.md.)
 
 ## 7. História (antes do preço)
 "Claro, já te passo os valores. Antes, queria entender um pouco da sua história, porque ela vai para a ação: o que
-aconteceu que te impediu de pagar em dia? (perdeu o emprego, ficou doente, caiu o faturamento...) Se puder, me manda
-um áudio explicando. Capricha, isso ajuda o seu processo!"
+aconteceu que te impediu de pagar em dia? (perdeu o emprego, ficou doente, caiu o faturamento...) Pode me contar
+com as suas palavras. Capricha, isso ajuda o seu processo!"
 
 ## 8A. Oferta - dívida até R$ 30 mil (fecha no WhatsApp)
 "[Nome], para te representar e fazer todos os serviços que expliquei, os honorários são em dois momentos:

@@ -264,8 +264,8 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                         lead["email"] = args["email"]
                         db.salvar_lead(ctx.contact_id, lead, lead.get("_score"), lead.get("_classificacao"))
                     await _enviar_documentos(ctx, fechamento=False)
-                    r["instrucao"] = ("Confirme dia e hora, envie a mensagem de compromisso (agenda travada) e diga "
-                                      "que o link vai por aqui alguns minutos antes. O sistema envia lembrete 2h "
+                    r["instrucao"] = ("Confirme dia e hora, envie AGORA o link da sala (campo local) e a mensagem de "
+                                      "compromisso (agenda travada). O sistema envia lembrete 2h "
                                       "antes e o link 15 min antes, automaticamente.")
                     await _avisar_advogado(ctx, "Reunião agendada (RCPCC)",
                                            f"{r['inicio']} - {r['local']}\n{args['resumo_caso']}")
@@ -276,9 +276,11 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                                    f"Preferência: {args.get('preferencia')} (online)\n{args['resumo_caso']}")
             await digisac.transferir_ticket(ctx.contact_id, f"Confirmar reunião: {args.get('preferencia')}")
             return json.dumps({"ok": True, "pendente_confirmacao": True,
-                               "instrucao": "Diga que a equipe confirma o horário exato em breve por aqui mesmo, "
-                                              "e que o link da reunião (Google Meet) chega por aqui no WhatsApp "
-                                              "depois da confirmação. Não invente horário."})
+                               "link_reuniao": settings().link_reuniao_online,
+                               "instrucao": "Envie AGORA o link da sala da reunião (link_reuniao, Google Meet) "
+                                            "e diga que é por ele que a reunião acontece, pelo celular ou "
+                                            "computador. Diga que a equipe confirma o horário exato em breve por "
+                                            "aqui mesmo. Não invente horário."})
 
         if nome == "calcular_honorarios":
             lead = db.get_lead(ctx.contact_id)
