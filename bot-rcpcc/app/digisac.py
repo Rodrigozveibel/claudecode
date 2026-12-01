@@ -36,6 +36,8 @@ async def _post(path: str, payload: dict) -> dict:
     data = r.json() if r.content else {}
     if isinstance(data, dict) and data.get("id"):
         db.marcar("enviados", data["id"])  # para ignorar o eco no webhook
+        if data.get("userId") and db.kv_get("dani_user_id") != data["userId"]:
+            db.kv_set("dani_user_id", data["userId"])  # usuário do token = a Dani
     return data
 
 
@@ -47,9 +49,12 @@ async def enviar_texto(contact_id: str, texto: str, service_id: str | None = Non
 
 async def enviar_texto_numero(numero: str, texto: str) -> dict:
     """Envia para um número que pode não ser contato ainda (aviso ao advogado)."""
-    return await _post("/messages", {
+    r = await _post("/messages", {
         "text": texto, "number": numero, "serviceId": settings().digisac_service_id,
     })
+    if numero == settings().advogado_whatsapp and isinstance(r, dict) and r.get("contactId"):
+        db.kv_set("contato_advogado", r["contactId"])  # a Dani nunca conversa com esse contato
+    return r
 
 
 async def enviar_arquivo(contact_id: str, dados: bytes, mimetype: str, nome: str,

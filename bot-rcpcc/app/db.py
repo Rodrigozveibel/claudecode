@@ -40,6 +40,7 @@ def conn() -> sqlite3.Connection:
             );
             CREATE TABLE IF NOT EXISTS enviados (id TEXT PRIMARY KEY, em REAL);
             CREATE TABLE IF NOT EXISTS processados (id TEXT PRIMARY KEY, em REAL);
+            CREATE TABLE IF NOT EXISTS kv (chave TEXT PRIMARY KEY, valor TEXT);
             """
         )
         cols = {r[1] for r in _conn.execute("PRAGMA table_info(conversas)")}
@@ -120,6 +121,19 @@ def conversas_em_silencio(status: tuple[str, ...], max_followups: int) -> list[d
             (*status, max_followups, agora),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+def kv_get(chave: str) -> str | None:
+    with _lock:
+        row = conn().execute("SELECT valor FROM kv WHERE chave=?", (chave,)).fetchone()
+    return row[0] if row else None
+
+
+def kv_set(chave: str, valor: str) -> None:
+    with _lock:
+        conn().execute("INSERT INTO kv(chave, valor) VALUES (?, ?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor",
+                       (chave, valor))
+        conn().commit()
 
 
 def apagar_contato(contact_id: str) -> None:

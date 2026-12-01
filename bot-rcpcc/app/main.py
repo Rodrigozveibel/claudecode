@@ -127,20 +127,28 @@ async def webhook(request: Request, secret: str = ""):
     cid = m.get("contactId")
     if not cid or not m.get("id"):
         return {"ok": True}
-    log.info("Webhook msg %s contato=%s fromMe=%s bot=%s tipo=%s", m.get("id"), cid, m.get("isFromMe"),
-             m.get("isFromBot"), m.get("type"))
+    log.info("Webhook msg %s contato=%s fromMe=%s bot=%s tipo=%s usuario=%s atendente=%s", m.get("id"), cid,
+             m.get("isFromMe"), m.get("isFromBot"), m.get("type"), m.get("userId"), m.get("ticketUserId"))
     atendidas = {x for x in [s.digisac_service_id, *s.lista("rcpcc_service_ids")] if x}
     if atendidas and m.get("serviceId") not in atendidas:
         return {"ok": True}
 
+    dani_id = db.kv_get("dani_user_id")
     if m.get("isFromMe"):
-        # mensagem nossa (eco) ou de um atendente humano?
-        if not db.existe("enviados", m["id"]) and not m.get("isFromBot") and m.get("type") != "ticket":
+        # mensagem nossa (eco) ou de alguém da equipe (Digisac ou celular do escritório)?
+        nossa = db.existe("enviados", m["id"]) or (dani_id and m.get("userId") == dani_id)
+        if not nossa and not m.get("isFromBot") and m.get("type") != "ticket":
             db.get_conversa(cid)
-            # humano assumiu: pausa a Dani e encerra a régua de follow-up (recomeça se o lead voltar a falar)
-            db.salvar_conversa(cid, pausado_ate=time.time() + s.pausa_humano_horas * 3600,
-                               followups=followup.TOTAL)
-            log.info("Humano assumiu %s; robô pausado", cid)
+            # alguém da equipe falou com esse contato: a Dani sai da conversa de vez (até /resetar-contato)
+            db.salvar_conversa(cid, status="humano", followups=followup.TOTAL,
+                               pausado_ate=time.time() + s.pausa_humano_horas * 3600)
+            log.info("Equipe falou com %s (usuário %s); Dani fora desta conversa", cid, m.get("userId"))
+        return {"ok": True}
+    if cid == db.kv_get("contato_advogado"):
+        return {"ok": True}  # número que recebe os avisos de lead: nunca é atendido pela Dani
+    atendente = m.get("ticketUserId")
+    if atendente and atendente != dani_id:
+        log.info("Chamado de %s está com o atendente %s; Dani calada", cid, atendente)
         return {"ok": True}
     if m.get("type") == "ticket":
         return {"ok": True}
@@ -242,6 +250,12 @@ async def _atender(cid: str, msgs: list[dict]):
     contato = await digisac.get_contato(cid)
     ctx = agent.Contexto(contact_id=cid, telefone=(contato.get("data") or {}).get("number")
                          or contato.get("number") or "", service_id=conv["service_id"])
+    so_digitos = lambda x: "".join(ch for ch in str(x or "") if ch.isdigit())
+    if s.advogado_whatsapp and len(so_digitos(ctx.telefone)) >= 8 \
+            and so_digitos(ctx.telefone)[-8:] == so_digitos(s.advogado_whatsapp)[-8:]:
+        db.kv_set("contato_advogado", cid)
+        log.info("Contato %s é o número dos avisos; Dani não responde", cid)
+        return
 
     texto, historico = await agent.responder(ctx, conv["mensagens"], conteudo)
     if texto:

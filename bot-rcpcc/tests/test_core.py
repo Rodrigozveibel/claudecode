@@ -72,3 +72,39 @@ def test_bacen_ao_vivo():
     if "erro" in r:
         pytest.skip("BACEN indisponível")
     assert r["media_bacen_am"] == pytest.approx(2.02) and r["potencial_juros"] == "forte"
+
+
+def test_dani_nao_entra_em_conversa_da_equipe(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "h.db"))
+    monkeypatch.setenv("WEBHOOK_SECRET", "x")
+    monkeypatch.setenv("DEBOUNCE_SEGUNDOS", "999")
+    from app import config, db
+    config.settings.cache_clear(); db._conn = None
+    from fastapi.testclient import TestClient
+    from app.main import app, _pendentes
+    _pendentes.clear()
+    db.kv_set("dani_user_id", "DANI")
+    c = TestClient(app)
+
+    def ev(**d):
+        base = {"id": d.pop("id"), "contactId": d.pop("cid"), "type": "chat", "text": "Quero revisar meu contrato"}
+        return {"event": "message.created", "data": {**base, **d}}
+
+    # 1) chamado atribuído a um atendente humano: Dani não pega
+    c.post("/webhook/digisac?secret=x", json=ev(id="m1", cid="eq1", ticketUserId="RODRIGO"))
+    assert "eq1" not in _pendentes
+    # 2) chamado atribuído à própria Dani: ela atende
+    c.post("/webhook/digisac?secret=x", json=ev(id="m2", cid="eq2", ticketUserId="DANI"))
+    assert "eq2" in _pendentes
+    # 3) eco da própria Dani (mesmo antes de marcar 'enviados') não cala a conversa
+    c.post("/webhook/digisac?secret=x", json=ev(id="m3", cid="eq2", isFromMe=True, userId="DANI"))
+    assert db.get_conversa("eq2")["status"] != "humano"
+    # 4) alguém da equipe escreveu: Dani sai da conversa de vez
+    c.post("/webhook/digisac?secret=x", json=ev(id="m4", cid="eq3", isFromMe=True, userId="RODRIGO"))
+    assert db.get_conversa("eq3")["status"] == "humano"
+    # 5) número dos avisos ao advogado: nunca atendido
+    db.kv_set("contato_advogado", "eq4")
+    c.post("/webhook/digisac?secret=x", json=ev(id="m5", cid="eq4"))
+    assert "eq4" not in _pendentes
+    _pendentes.clear()
+    config.settings.cache_clear(); db._conn = None
