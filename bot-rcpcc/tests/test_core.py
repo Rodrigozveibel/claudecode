@@ -108,3 +108,13 @@ def test_dani_nao_entra_em_conversa_da_equipe(tmp_path, monkeypatch):
     assert "eq4" not in _pendentes
     _pendentes.clear()
     config.settings.cache_clear(); db._conn = None
+
+
+def test_grupos_nunca_sao_atendidos():
+    from app.main import _eh_grupo
+    assert _eh_grupo({"isGroup": True})
+    assert _eh_grupo({"contact": {"isGroup": True}})
+    assert _eh_grupo({"idFromService": "120363025555555555@g.us"})
+    assert _eh_grupo({"number": "5512999999999-1600000000"})
+    assert not _eh_grupo({"number": "5512997148528", "isGroup": False})
+    assert not _eh_grupo({})

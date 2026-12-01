@@ -146,6 +146,8 @@ async def webhook(request: Request, secret: str = ""):
         return {"ok": True}
     if cid == db.kv_get("contato_advogado"):
         return {"ok": True}  # número que recebe os avisos de lead: nunca é atendido pela Dani
+    if _eh_grupo(m) or cid in s.lista("contatos_ignorados"):
+        return {"ok": True}  # grupos de WhatsApp e contatos da lista de ignorados: Dani nunca fala
     atendente = m.get("ticketUserId")
     if atendente and atendente != dani_id:
         log.info("Chamado de %s está com o atendente %s; Dani calada", cid, atendente)
@@ -230,7 +232,7 @@ async def _atender(cid: str, msgs: list[dict]):
         return  # só atua em lead do criativo; o resto fica com a equipe
     # agendar_manual NÃO cala: o lead pergunta "como recebo o link?" e não pode ficar no vácuo.
     # Quando alguém da equipe responde no ticket, a pausa de 12h assume.
-    if conv["status"] in ("humano", "fechado"):
+    if conv["status"] in ("humano", "fechado", "ignorado"):
         log.info("Contato %s com status %s; robô calado", cid, conv["status"])
         return  # equipe já está com o lead
     if conv["status"] == "encerrado":
@@ -251,10 +253,20 @@ async def _atender(cid: str, msgs: list[dict]):
     ctx = agent.Contexto(contact_id=cid, telefone=(contato.get("data") or {}).get("number")
                          or contato.get("number") or "", service_id=conv["service_id"])
     so_digitos = lambda x: "".join(ch for ch in str(x or "") if ch.isdigit())
-    if s.advogado_whatsapp and len(so_digitos(ctx.telefone)) >= 8 \
-            and so_digitos(ctx.telefone)[-8:] == so_digitos(s.advogado_whatsapp)[-8:]:
-        db.kv_set("contato_advogado", cid)
-        log.info("Contato %s é o número dos avisos; Dani não responde", cid)
+    dados_contato = contato.get("data") if isinstance(contato.get("data"), dict) else contato
+    log.info("Contato %s: nome=%s numero=%s grupo=%s", cid, dados_contato.get("name"), ctx.telefone,
+             dados_contato.get("isGroup"))
+    if _eh_grupo(dados_contato):
+        db.salvar_conversa(cid, status="ignorado")
+        log.info("Contato %s é um GRUPO; Dani não fala em grupos", cid)
+        return
+    proibidos = [n for n in [s.advogado_whatsapp, *s.lista("contatos_ignorados")] if len(so_digitos(n)) >= 8]
+    if len(so_digitos(ctx.telefone)) >= 8 and any(so_digitos(ctx.telefone)[-8:] == so_digitos(n)[-8:]
+                                                  for n in proibidos):
+        if s.advogado_whatsapp and so_digitos(ctx.telefone)[-8:] == so_digitos(s.advogado_whatsapp)[-8:]:
+            db.kv_set("contato_advogado", cid)
+        db.salvar_conversa(cid, status="ignorado")
+        log.info("Contato %s (%s) está na lista de números ignorados; Dani não responde", cid, ctx.telefone)
         return
 
     texto, historico = await agent.responder(ctx, conv["mensagens"], conteudo)
@@ -274,6 +286,18 @@ async def _atender(cid: str, msgs: list[dict]):
                        ultimo_contato=time.time(), followups=0, followup_em=0)
     if "encerrar" in ctx.eventos:
         await digisac.encerrar_ticket(cid)
+
+
+def _eh_grupo(d: dict) -> bool:
+    """Mensagem ou contato de grupo do WhatsApp (o formato varia conforme a versão do Digisac)."""
+    if not isinstance(d, dict):
+        return False
+    contato = d.get("contact") if isinstance(d.get("contact"), dict) else {}
+    if d.get("isGroup") or contato.get("isGroup"):
+        return True
+    ids = " ".join(str(x or "") for x in (d.get("idFromService"), d.get("number"), contato.get("idFromService"),
+                                          contato.get("number")))
+    return "@g.us" in ids or bool(__import__("re").search(r"\d{10,}-\d{6,}", ids))
 
 
 def _quebrar(texto: str) -> list[str]:

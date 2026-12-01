@@ -62,6 +62,8 @@ class Settings(BaseSettings):
     advogado_nome_completo: str = "RODRIGO ZVEIBEL GONÇALVES"
     advogado_oab: str = "OAB/SP 347.600"
     advogado_cpf: str = ""
+    # números (com DDD) ou IDs de contato com quem a Dani nunca conversa, separados por vírgula
+    contatos_ignorados: str = ""
     digisac_departamento_cobranca_id: str = ""      # vazio = vai para o departamento de atendimento
     digisac_departamento_imobiliario_id: str = ""   # vazio = vai para o departamento de atendimento
     advogado_estado_civil: str = "casado"
