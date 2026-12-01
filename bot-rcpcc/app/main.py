@@ -108,6 +108,17 @@ async def resetar_contato(secret: str = "", contact_id: str = ""):
     return {"ok": True, "contact_id": contact_id}
 
 
+@app.get("/ignorar-contato")
+async def ignorar_contato(secret: str = "", contact_id: str = ""):
+    """A Dani nunca mais fala com este contato ou grupo (desfaz com /resetar-contato)."""
+    if secret != settings().webhook_secret or not contact_id:
+        raise HTTPException(403)
+    db.get_conversa(contact_id)
+    db.salvar_conversa(contact_id, status="ignorado", followups=followup.TOTAL)
+    _pendentes.pop(contact_id, None)
+    return {"ok": True, "contact_id": contact_id, "status": "ignorado"}
+
+
 @app.get("/leads")
 async def leads(secret: str = ""):
     if secret != settings().webhook_secret:
