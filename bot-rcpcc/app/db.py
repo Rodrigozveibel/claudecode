@@ -44,7 +44,8 @@ def conn() -> sqlite3.Connection:
         )
         cols = {r[1] for r in _conn.execute("PRAGMA table_info(conversas)")}
         for col, ddl in (("fluxo", "TEXT"), ("origem", "TEXT"), ("service_id", "TEXT"),
-                         ("reuniao_inicio", "REAL"), ("reuniao_avisos", "INTEGER DEFAULT 0")):
+                         ("reuniao_inicio", "REAL"), ("reuniao_avisos", "INTEGER DEFAULT 0"),
+                         ("followup_em", "REAL DEFAULT 0")):
             if col not in cols:
                 _conn.execute(f"ALTER TABLE conversas ADD COLUMN {col} {ddl}")
         _conn.commit()
@@ -107,14 +108,16 @@ def existe(tabela: str, msg_id: str) -> bool:
         return conn().execute(f"SELECT 1 FROM {tabela} WHERE id=?", (msg_id,)).fetchone() is not None
 
 
-def conversas_para_followup(min_horas: float, max_horas: float, status: str = "triagem") -> list[dict]:
+def conversas_em_silencio(status: tuple[str, ...], max_followups: int) -> list[dict]:
+    """Leads RCPCC cuja última mensagem foi da Dani, sem humano no ticket e com follow-up pendente."""
     agora = time.time()
+    marcas = ",".join("?" * len(status))
     with _lock:
         rows = conn().execute(
-            "SELECT contact_id, followups, ultimo_contato, service_id FROM conversas "
-            "WHERE status=? AND fluxo='rcpcc' AND followups < 2 AND ultimo_contato > 0 "
-            "AND ultimo_contato < ? AND ultimo_contato > ? AND pausado_ate < ?",
-            (status, agora - min_horas * 3600, agora - max_horas * 3600, agora),
+            "SELECT contact_id, status, followups, ultimo_contato, followup_em, service_id FROM conversas "
+            f"WHERE status IN ({marcas}) AND fluxo='rcpcc' AND followups < ? AND ultimo_contato > 0 "
+            "AND pausado_ate < ?",
+            (*status, max_followups, agora),
         ).fetchall()
     return [dict(r) for r in rows]
 

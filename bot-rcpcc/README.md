@@ -41,7 +41,9 @@ Lead (WhatsApp) -> Digisac -> webhook -> este servidor
 - **Frio / desqualificado**: diz com honestidade que provavelmente não compensa e encerra. Se for superendividamento,
   passa para a equipe (Lei 14.181/2021).
 - Quando alguém da equipe responde no ticket, o robô **fica calado por 12h** naquele contato.
-- Follow-up automático 3h e 20h depois, se o lead sumir (dentro da janela de 24h do WhatsApp, das 8h às 21h).
+- Follow-up automático se o lead sumir (só leads do criativo, das 8h às 21h, textos em `app/followup.py`):
+  1º 2h depois do silêncio; 2º no dia seguinte às 10h; 3º no mesmo dia às 16h; 4º 2 dias depois às 16h;
+  5º (despedida) 5 dias depois às 16h. Se o lead responde, a régua recomeça; se alguém da equipe responde, ela para.
 - Regras da OAB (Provimento 205/2021) estão no prompt: não promete resultado, não fala de honorários, não orienta
   parar de pagar e se apresenta como assistente virtual.
 

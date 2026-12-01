@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Request
 
-from . import agent, audio, db, digisac, origem
+from . import agent, audio, db, digisac, followup, origem
 from .config import settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -127,7 +127,9 @@ async def webhook(request: Request, secret: str = ""):
         # mensagem nossa (eco) ou de um atendente humano?
         if not db.existe("enviados", m["id"]) and not m.get("isFromBot") and m.get("type") != "ticket":
             db.get_conversa(cid)
-            db.salvar_conversa(cid, pausado_ate=time.time() + s.pausa_humano_horas * 3600)
+            # humano assumiu: pausa a Dani e encerra a régua de follow-up (recomeça se o lead voltar a falar)
+            db.salvar_conversa(cid, pausado_ate=time.time() + s.pausa_humano_horas * 3600,
+                               followups=followup.TOTAL)
             log.info("Humano assumiu %s; robô pausado", cid)
         return {"ok": True}
     if m.get("type") == "ticket":
@@ -245,7 +247,7 @@ async def _atender(cid: str, msgs: list[dict]):
                 await asyncio.sleep(1.2)
 
     db.salvar_conversa(cid, mensagens=historico, status=ctx.status_novo or conv["status"],
-                       ultimo_contato=time.time(), followups=0)
+                       ultimo_contato=time.time(), followups=0, followup_em=0)
     if "encerrar" in ctx.eventos:
         await digisac.encerrar_ticket(cid)
 
@@ -256,52 +258,44 @@ def _quebrar(texto: str) -> list[str]:
     return partes[:4] if len(partes) <= 4 else partes[:3] + ["\n\n".join(partes[3:])]
 
 
-# (status, nº do lembrete, horas mínimas, horas máximas sem resposta, mensagem, material, fora da janela 24h)
-FOLLOWUPS = [
-    ("triagem", 0, 3, 20, "Oi{nome}! Conseguiu ver minha última mensagem? Se preferir, me manda uma foto do "
-     "contrato que eu já adianto a análise.", None, False),
-    ("triagem", 1, 20, 23, "Passando só para saber se ainda quer que a gente analise seus contratos bancários. "
-     "Se não for o momento, sem problema, é só me avisar.", None, False),
-    ("reuniao", 0, 3, 20, "Oi{nome}! Conseguiu ver os horários para a reunião online com o Dr. Rodrigo? É "
-     "gratuita e rapidinha. Me diz o melhor dia e horário para você.", None, False),
-    ("oferta", 0, 20, 23, "Olá{nome}, notamos que ainda não recebemos sua confirmação para iniciarmos a revisão "
-     "dos seus contratos bancários. Entendemos que entrar com uma ação revisional é uma decisão importante e "
-     "estamos à disposição para esclarecer qualquer dúvida. Conte com a nossa equipe.", None, False),
-    ("oferta", 1, 44, 70, "Olá{nome}, coloco nossa equipe novamente à disposição para esclarecer dúvidas sobre a "
-     "revisão dos seus contratos e sobre o nosso formato de trabalho. Para conhecer um pouco mais o escritório, "
-     "este é o Instagram do Dr. Rodrigo: https://www.instagram.com/rodrigozveibeladvogado/", "apresentacao", True),
-]
-
-
 async def _loop_followup():
-    """Reengaja leads que pararam de responder, conforme a etapa do funil."""
+    """Reengaja leads RCPCC que pararam de responder (régua em app/followup.py)."""
     from pathlib import Path
     import mimetypes
     pasta = Path(__file__).resolve().parent.parent / "knowledge" / "materiais"
     while True:
         try:
-            s = settings()
-            hora = datetime.now(ZoneInfo(s.fuso)).hour
-            if 8 <= hora < 21:
-                for status, n, min_h, max_h, msg, material, fora in FOLLOWUPS:
-                    if fora and not s.followup_fora_janela_24h:
-                        continue
-                    for c in db.conversas_para_followup(min_h, max_h, status):
-                        if c["followups"] != n:
-                            continue
-                        nome = (db.get_lead(c["contact_id"]).get("nome") or "").split(" ")[0]
-                        await digisac.enviar_texto(c["contact_id"], msg.format(nome=f", {nome}" if nome else ""),
-                                                   c["service_id"])
-                        if material and pasta.exists():
-                            for f in sorted(pasta.glob(f"{material}*"))[:2]:
-                                await digisac.enviar_arquivo(
-                                    c["contact_id"], f.read_bytes(),
-                                    mimetypes.guess_type(f.name)[0] or "application/octet-stream",
-                                    f.name, c["service_id"])
-                        db.salvar_conversa(c["contact_id"], followups=n + 1)
+            await _rodar_followups(pasta, mimetypes)
         except Exception:
             log.exception("Erro no follow-up")
-        await asyncio.sleep(600)
+        await asyncio.sleep(300)
+
+
+async def _rodar_followups(pasta, mimetypes) -> int:
+    s = settings()
+    agora = time.time()
+    hora = datetime.now(ZoneInfo(s.fuso)).hour
+    if not (followup.INICIO_JANELA <= hora < followup.FIM_JANELA):
+        return 0
+    enviados = 0
+    for c in db.conversas_em_silencio(followup.STATUS_COM_FOLLOWUP, followup.TOTAL):
+        n = c["followups"]
+        quando = followup.proximo_envio(n, c["ultimo_contato"], c["followup_em"] or 0, s.fuso)
+        if quando is None or quando > agora:
+            continue
+        if not s.followup_fora_janela_24h and agora - c["ultimo_contato"] > 23 * 3600:
+            continue  # API oficial da Meta: fora da janela de 24h só com template aprovado
+        texto, material = followup.mensagem(c["status"], n, db.get_lead(c["contact_id"]).get("nome") or "")
+        await digisac.enviar_texto(c["contact_id"], texto, c["service_id"])
+        if material and pasta.exists():
+            for f in sorted(pasta.glob(f"{material}*"))[:2]:
+                await digisac.enviar_arquivo(c["contact_id"], f.read_bytes(),
+                                             mimetypes.guess_type(f.name)[0] or "application/octet-stream",
+                                             f.name, c["service_id"])
+        db.salvar_conversa(c["contact_id"], followups=n + 1, followup_em=agora)
+        log.info("Follow-up %s/%s enviado para %s (%s)", n + 1, followup.TOTAL, c["contact_id"], c["status"])
+        enviados += 1
+    return enviados
 
 
 async def _enviar_ou_alertar(r: dict, texto: str, hora: str) -> None:
