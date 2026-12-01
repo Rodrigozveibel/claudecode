@@ -98,6 +98,16 @@ async def teste_aviso(secret: str = ""):
         return {"ok": False, "numero": s.advogado_whatsapp, "erro": f"{type(e).__name__}: {e}"[:800]}
 
 
+@app.get("/resetar-contato")
+async def resetar_contato(secret: str = "", contact_id: str = ""):
+    """Apaga o histórico da Dani com um contato, para refazer testes do zero."""
+    if secret != settings().webhook_secret or not contact_id:
+        raise HTTPException(403)
+    db.apagar_contato(contact_id)
+    _pendentes.pop(contact_id, None)
+    return {"ok": True, "contact_id": contact_id}
+
+
 @app.get("/leads")
 async def leads(secret: str = ""):
     if secret != settings().webhook_secret:

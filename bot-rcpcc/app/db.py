@@ -122,6 +122,14 @@ def conversas_em_silencio(status: tuple[str, ...], max_followups: int) -> list[d
     return [dict(r) for r in rows]
 
 
+def apagar_contato(contact_id: str) -> None:
+    """Zera conversa e ficha de um contato (usado em testes com números da equipe)."""
+    with _lock:
+        conn().execute("DELETE FROM conversas WHERE contact_id=?", (contact_id,))
+        conn().execute("DELETE FROM leads WHERE contact_id=?", (contact_id,))
+        conn().commit()
+
+
 def listar_leads() -> list[dict]:
     with _lock:
         rows = conn().execute(
