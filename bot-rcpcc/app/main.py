@@ -239,7 +239,7 @@ async def _atender(cid: str, msgs: list[dict]):
     conteudo, foi_audio = await _montar_conteudo(msgs)
     nota_origem = (f"[sistema: lead veio do anúncio de revisão bancária ({conv['origem']}) - use o fluxo RCPCC]"
                    if conv["fluxo"] == "rcpcc" else
-                   "[sistema: lead NÃO veio do anúncio de revisão bancária - aplique o FILTRO RÁPIDO]")
+                   "[sistema: lead NÃO veio do anúncio de revisão bancária - aplique a TRIAGEM DE ÁREAS]")
     if not conv["mensagens"] or conv["origem"] != db.get_lead(cid).get("_origem_informada"):
         conteudo.insert(1, {"type": "text", "text": nota_origem})
         lead = db.get_lead(cid); lead["_origem_informada"] = conv["origem"]

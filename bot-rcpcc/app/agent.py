@@ -143,8 +143,25 @@ TOOLS = [
                 "documentos_recebidos": {"type": "boolean", "description": "Já mandou os documentos do checklist"},
             }),
     _strict("transferir_atendimento",
-            "Assunto que não é bancário: passa para a equipe de atendimento geral, sem triagem.",
-            {"resumo": {"type": "string", "description": "Uma ou duas frases sobre o que o lead pediu"}}),
+            "Transferência acolhedora para a equipe da área (depois de pegar nome e um resumo curto).",
+            {"area": {"type": "string", "enum": ["atendimento", "cobranca", "imobiliario"],
+                      "description": "cobranca: devedor ou cliente da cobrança; imobiliario: assunto imobiliário "
+                                     "que não é triado; atendimento: todo o resto"},
+             "resumo": {"type": "string", "description": "Nome da pessoa e uma ou duas frases sobre o caso"}}),
+    _livre("registrar_caso",
+           "Salva a ficha de um lead das áreas imobiliária ou de cobrança (credor) com o que já sabe. Chame a "
+           "cada informação nova. potencial segue os critérios de 07_imobiliario.md / 08_cobranca.md.",
+           {
+               "area": {"type": "string", "enum": ["imobiliario", "cobranca"]},
+               "tipo": {"type": "string", "description": "atraso_obra, distrato, cobranca_credor ou outro"},
+               "potencial": {"type": "string", "enum": ["alto", "medio", "baixo"]},
+               "resumo": {"type": "string", "description": "Resumo objetivo do caso para o advogado"},
+               "nome": _nullable("string", "Nome do lead"),
+               "parte_contraria": _nullable("string", "Construtora, loteadora ou devedor"),
+               "valor_envolvido": _nullable("number", "Valor do imóvel, valor pago ou valor da dívida, em R$"),
+               "datas": _nullable("string", "Datas importantes (contrato, entrega prevista, vencimento...)"),
+               "documentos": _nullable("string", "Documentos que o lead tem ou enviou"),
+           }),
     _strict("transferir_humano",
             "Passa a conversa para a equipe humana e avisa o advogado.",
             {
@@ -263,7 +280,8 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                     if args.get("email"):
                         lead["email"] = args["email"]
                         db.salvar_lead(ctx.contact_id, lead, lead.get("_score"), lead.get("_classificacao"))
-                    await _enviar_documentos(ctx, fechamento=False)
+                    if lead.get("area") in (None, "bancario"):
+                        await _enviar_documentos(ctx, fechamento=False)  # pré-laudo de juros: só bancário
                     r["instrucao"] = ("Confirme dia e hora, envie AGORA o link da sala (campo local) e a mensagem de "
                                       "compromisso (agenda travada). O sistema envia lembrete 2h "
                                       "antes e o link 15 min antes, automaticamente.")
@@ -272,7 +290,8 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                     await digisac.transferir_ticket(ctx.contact_id, f"Reunião marcada {r['inicio']}. {args['resumo_caso']}")
                 return json.dumps(r, ensure_ascii=False)
             ctx.status_novo = "agendar_manual"
-            await _avisar_advogado(ctx, "Lead qualificado quer reunião - CONFIRMAR HORÁRIO",
+            area_txt = {"imobiliario": " (IMOBILIÁRIO)", "cobranca": " (COBRANÇA)"}.get(lead.get("area"), "")
+            await _avisar_advogado(ctx, f"Lead qualificado quer reunião{area_txt} - CONFIRMAR HORÁRIO",
                                    f"Preferência: {args.get('preferencia')} (online)\n{args['resumo_caso']}")
             await digisac.transferir_ticket(ctx.contact_id, f"Confirmar reunião: {args.get('preferencia')}")
             return json.dumps({"ok": True, "pendente_confirmacao": True,
@@ -337,13 +356,27 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                                             "para assinatura digital e as instruções de pagamento por aqui."})
 
         if nome == "transferir_atendimento":
+            s = settings()
             ctx.status_novo = "humano"
+            area = args.get("area") or "atendimento"
             lead = db.get_lead(ctx.contact_id)
             lead["resumo_outro_assunto"] = args["resumo"]
+            lead["area"] = lead.get("area") or area
             db.salvar_lead(ctx.contact_id, lead, None, "outro_assunto")
-            await digisac.transferir_ticket(ctx.contact_id, f"Não bancário: {args['resumo']}",
-                                            settings().digisac_departamento_atendimento_id or None)
+            depto = {"cobranca": s.digisac_departamento_cobranca_id,
+                     "imobiliario": s.digisac_departamento_imobiliario_id}.get(area) \
+                or s.digisac_departamento_atendimento_id or None
+            rotulo = {"cobranca": "Cobrança", "imobiliario": "Imobiliário"}.get(area, "Atendimento")
+            await digisac.transferir_ticket(ctx.contact_id, f"{rotulo} (Dani): {args['resumo']}", depto)
             return json.dumps({"ok": True})
+
+        if nome == "registrar_caso":
+            lead = db.get_lead(ctx.contact_id)
+            lead.update({k: v for k, v in args.items() if v not in (None, "")})
+            classe = {"alto": "quente", "medio": "morno", "baixo": "frio"}[args["potencial"]]
+            lead.update({"_classificacao": classe, "_motivos": [f"{args['area']}: {args['tipo']}"]})
+            db.salvar_lead(ctx.contact_id, lead, None, classe)
+            return json.dumps({"ok": True, "classificacao": classe})
 
         if nome == "transferir_humano":
             ctx.status_novo = "humano"

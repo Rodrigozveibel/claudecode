@@ -62,6 +62,8 @@ class Settings(BaseSettings):
     advogado_nome_completo: str = "RODRIGO ZVEIBEL GONÇALVES"
     advogado_oab: str = "OAB/SP 347.600"
     advogado_cpf: str = ""
+    digisac_departamento_cobranca_id: str = ""      # vazio = vai para o departamento de atendimento
+    digisac_departamento_imobiliario_id: str = ""   # vazio = vai para o departamento de atendimento
     advogado_estado_civil: str = "casado"
     # contrato e procuração vão primeiro para você revisar; true = a Dani também envia ao cliente
     enviar_documentos_ao_cliente: bool = False
