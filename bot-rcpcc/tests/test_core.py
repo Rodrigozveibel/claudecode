@@ -124,3 +124,9 @@ def test_grupo_com_numero_de_18_digitos():
     from app.main import _eh_grupo
     assert _eh_grupo({"number": "120363160216837872", "isGroup": None})
     assert not _eh_grupo({"number": "5522998831140"})
+
+
+def test_grupo_pelo_formato_real_do_digisac():
+    from app.main import _eh_grupo
+    assert _eh_grupo({"isGroup": None, "data": {"number": "120363160216837872", "groupSettings": {}}})
+    assert not _eh_grupo({"data": {"number": "5522998831140", "botIsRunning": True}})

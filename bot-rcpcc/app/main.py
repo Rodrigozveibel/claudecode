@@ -125,10 +125,9 @@ async def debug_contato(secret: str = "", contact_id: str = ""):
     if secret != settings().webhook_secret or not contact_id:
         raise HTTPException(403)
     c = await digisac.get_contato(contact_id)
-    d = c.get("data") if isinstance(c.get("data"), dict) else c
-    return {"campos": sorted(d.keys()) if isinstance(d, dict) else [],
-            "isGroup": d.get("isGroup"), "tags": d.get("tags"), "tagIds": d.get("tagIds"),
-            "personId": d.get("personId"), "nomes": {k: d.get(k) for k in ("name", "internalName", "alternativeName")}}
+    return {"campos": sorted(c.keys()), "isGroup": c.get("isGroup"), "tags": c.get("tags"),
+            "tagIds": c.get("tagIds"), "personId": c.get("personId"),
+            "nomes": {k: c.get(k) for k in ("name", "internalName", "alternativeName")}}
 
 
 @app.get("/leads")
@@ -276,10 +275,8 @@ async def _atender(cid: str, msgs: list[dict]):
     ctx = agent.Contexto(contact_id=cid, telefone=(contato.get("data") or {}).get("number")
                          or contato.get("number") or "", service_id=conv["service_id"])
     so_digitos = lambda x: "".join(ch for ch in str(x or "") if ch.isdigit())
-    dados_contato = contato.get("data") if isinstance(contato.get("data"), dict) else contato
-    log.info("Contato %s: nome=%s numero=%s grupo=%s", cid, dados_contato.get("name"), ctx.telefone,
-             dados_contato.get("isGroup"))
-    if _eh_grupo(dados_contato):
+    log.info("Contato %s: nome=%s numero=%s grupo=%s", cid, contato.get("name"), ctx.telefone, _eh_grupo(contato))
+    if _eh_grupo(contato):
         db.salvar_conversa(cid, status="ignorado")
         log.info("Contato %s é um GRUPO; Dani não fala em grupos", cid)
         return
@@ -327,7 +324,12 @@ def _eh_grupo(d: dict) -> bool:
     if not isinstance(d, dict):
         return False
     contato = d.get("contact") if isinstance(d.get("contact"), dict) else {}
+    interno = d.get("data") if isinstance(d.get("data"), dict) else {}
     if d.get("isGroup") or contato.get("isGroup"):
+        return True
+    if "groupSettings" in interno or "isOnGroup" in interno:  # campos que o Digisac só põe em grupos
+        return True
+    if interno.get("number") and _eh_grupo({"number": interno["number"]}):
         return True
     ids = " ".join(str(x or "") for x in (d.get("idFromService"), d.get("number"), contato.get("idFromService"),
                                           contato.get("number")))
