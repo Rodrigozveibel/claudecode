@@ -119,6 +119,18 @@ async def ignorar_contato(secret: str = "", contact_id: str = ""):
     return {"ok": True, "contact_id": contact_id, "status": "ignorado"}
 
 
+@app.get("/debug-contato")
+async def debug_contato(secret: str = "", contact_id: str = ""):
+    """Mostra a ESTRUTURA do contato no Digisac (campos e etiquetas), para ajustar regras. Sem mensagens."""
+    if secret != settings().webhook_secret or not contact_id:
+        raise HTTPException(403)
+    c = await digisac.get_contato(contact_id)
+    d = c.get("data") if isinstance(c.get("data"), dict) else c
+    return {"campos": sorted(d.keys()) if isinstance(d, dict) else [],
+            "isGroup": d.get("isGroup"), "tags": d.get("tags"), "tagIds": d.get("tagIds"),
+            "personId": d.get("personId"), "nomes": {k: d.get(k) for k in ("name", "internalName", "alternativeName")}}
+
+
 @app.get("/leads")
 async def leads(secret: str = ""):
     if secret != settings().webhook_secret:
@@ -281,6 +293,11 @@ async def _atender(cid: str, msgs: list[dict]):
         return
 
     texto, historico = await agent.responder(ctx, conv["mensagens"], conteudo)
+    calado = ("humano", "ignorado", "fechado")
+    if db.get_conversa(cid)["status"] in calado:
+        # alguém da equipe entrou na conversa enquanto a Dani pensava: ela não envia nada
+        log.info("Equipe entrou em %s durante a resposta; Dani descartou a resposta", cid)
+        return
     if texto:
         enviado_audio = False
         if foi_audio and audio.audio_disponivel() and len(texto) < 600:
@@ -290,10 +307,16 @@ async def _atender(cid: str, msgs: list[dict]):
                 enviado_audio = True
         if not enviado_audio:
             for parte in _quebrar(texto):
+                if db.get_conversa(cid)["status"] in calado and not ctx.status_novo:
+                    log.info("Equipe entrou em %s no meio do envio; Dani parou", cid)
+                    break
                 await digisac.enviar_texto(cid, parte, conv["service_id"])
                 await asyncio.sleep(1.2)
 
-    db.salvar_conversa(cid, mensagens=historico, status=ctx.status_novo or conv["status"],
+    # relê o status: se a equipe entrou durante o envio, não sobrescreve com o status antigo
+    atual = db.get_conversa(cid)["status"]
+    novo = atual if atual in calado and not ctx.status_novo else (ctx.status_novo or atual)
+    db.salvar_conversa(cid, mensagens=historico, status=novo,
                        ultimo_contato=time.time(), followups=0, followup_em=0)
     if "encerrar" in ctx.eventos:
         await digisac.encerrar_ticket(cid)
@@ -308,7 +331,14 @@ def _eh_grupo(d: dict) -> bool:
         return True
     ids = " ".join(str(x or "") for x in (d.get("idFromService"), d.get("number"), contato.get("idFromService"),
                                           contato.get("number")))
-    return "@g.us" in ids or bool(__import__("re").search(r"\d{10,}-\d{6,}", ids))
+    if "@g.us" in ids or __import__("re").search(r"\d{10,}-\d{6,}", ids):
+        return True
+    # telefone tem no máximo 15 dígitos (padrão internacional); grupos aparecem como 120363... com 18 dígitos
+    for x in (d.get("number"), contato.get("number"), d.get("idFromService"), contato.get("idFromService")):
+        dig = "".join(ch for ch in str(x or "").split("@")[0] if ch.isdigit())
+        if len(dig) > 15 or (dig.startswith("120363") and len(dig) >= 16):
+            return True
+    return False
 
 
 def _quebrar(texto: str) -> list[str]:

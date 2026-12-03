@@ -118,3 +118,9 @@ def test_grupos_nunca_sao_atendidos():
     assert _eh_grupo({"number": "5512999999999-1600000000"})
     assert not _eh_grupo({"number": "5512997148528", "isGroup": False})
     assert not _eh_grupo({})
+
+
+def test_grupo_com_numero_de_18_digitos():
+    from app.main import _eh_grupo
+    assert _eh_grupo({"number": "120363160216837872", "isGroup": None})
+    assert not _eh_grupo({"number": "5522998831140"})
