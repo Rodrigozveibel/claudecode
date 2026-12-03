@@ -130,3 +130,11 @@ def test_grupo_pelo_formato_real_do_digisac():
     from app.main import _eh_grupo
     assert _eh_grupo({"isGroup": None, "data": {"number": "120363160216837872", "groupSettings": {}}})
     assert not _eh_grupo({"data": {"number": "5522998831140", "botIsRunning": True}})
+
+
+def test_contato_conhecido():
+    from app.main import _contato_conhecido
+    assert _contato_conhecido({"internalName": "Eduardo - Filho da Monica"})
+    assert _contato_conhecido({"isMyContact": True})
+    assert _contato_conhecido({"defaultUserId": "abc"})
+    assert not _contato_conhecido({"name": "~€", "internalName": None, "isMyContact": False, "personId": None})

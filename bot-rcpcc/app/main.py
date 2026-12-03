@@ -126,7 +126,8 @@ async def debug_contato(secret: str = "", contact_id: str = ""):
         raise HTTPException(403)
     c = await digisac.get_contato(contact_id)
     return {"campos": sorted(c.keys()), "isGroup": c.get("isGroup"), "tags": c.get("tags"),
-            "tagIds": c.get("tagIds"), "personId": c.get("personId"),
+            "tagIds": c.get("tagIds"), "personId": c.get("personId"), "isMyContact": c.get("isMyContact"),
+            "defaultUserId": c.get("defaultUserId"), "hadChat": c.get("hadChat"), "conhecido": _contato_conhecido(c),
             "nomes": {k: c.get(k) for k in ("name", "internalName", "alternativeName")}}
 
 
@@ -254,7 +255,7 @@ async def _atender(cid: str, msgs: list[dict]):
         return  # só atua em lead do criativo; o resto fica com a equipe
     # agendar_manual NÃO cala: o lead pergunta "como recebo o link?" e não pode ficar no vácuo.
     # Quando alguém da equipe responde no ticket, a pausa de 12h assume.
-    if conv["status"] in ("humano", "fechado", "ignorado"):
+    if conv["status"] in ("humano", "fechado", "ignorado", "conhecido"):
         log.info("Contato %s com status %s; robô calado", cid, conv["status"])
         return  # equipe já está com o lead
     if conv["status"] == "encerrado":
@@ -280,6 +281,14 @@ async def _atender(cid: str, msgs: list[dict]):
         db.salvar_conversa(cid, status="ignorado")
         log.info("Contato %s é um GRUPO; Dani não fala em grupos", cid)
         return
+    sinais = _contato_conhecido(contato)
+    if sinais and s.contato_conhecido_modo == "observar":
+        log.info("OBSERVAR: contato %s seria tratado como conhecido (%s)", cid, ", ".join(sinais))
+    if sinais and conv["fluxo"] != "rcpcc" and s.contato_conhecido_modo == "silencio":
+        # cliente, parceiro ou pessoa já conhecida do escritório: a equipe atende como sempre
+        db.salvar_conversa(cid, status="conhecido")
+        log.info("Contato %s já é conhecido do escritório (%s); Dani não entra", cid, ", ".join(sinais))
+        return
     proibidos = [n for n in [s.advogado_whatsapp, *s.lista("contatos_ignorados")] if len(so_digitos(n)) >= 8]
     if len(so_digitos(ctx.telefone)) >= 8 and any(so_digitos(ctx.telefone)[-8:] == so_digitos(n)[-8:]
                                                   for n in proibidos):
@@ -290,7 +299,7 @@ async def _atender(cid: str, msgs: list[dict]):
         return
 
     texto, historico = await agent.responder(ctx, conv["mensagens"], conteudo)
-    calado = ("humano", "ignorado", "fechado")
+    calado = ("humano", "ignorado", "fechado", "conhecido")
     if db.get_conversa(cid)["status"] in calado:
         # alguém da equipe entrou na conversa enquanto a Dani pensava: ela não envia nada
         log.info("Equipe entrou em %s durante a resposta; Dani descartou a resposta", cid)
@@ -317,6 +326,20 @@ async def _atender(cid: str, msgs: list[dict]):
                        ultimo_contato=time.time(), followups=0, followup_em=0)
     if "encerrar" in ctx.eventos:
         await digisac.encerrar_ticket(cid)
+
+
+def _contato_conhecido(c: dict) -> list[str]:
+    """Sinais do Digisac de que o contato já tem relação com o escritório (cliente, parceiro, conhecido)."""
+    sinais = []
+    if c.get("internalName"):
+        sinais.append(f"nome interno '{c['internalName']}'")
+    if c.get("personId"):
+        sinais.append("vinculado a uma pessoa no Digisac")
+    if c.get("defaultUserId") and c.get("defaultUserId") != db.kv_get("dani_user_id"):
+        sinais.append("tem atendente fixo")
+    if c.get("isMyContact"):
+        sinais.append("salvo na agenda do celular do escritório")
+    return sinais
 
 
 def _eh_grupo(d: dict) -> bool:
