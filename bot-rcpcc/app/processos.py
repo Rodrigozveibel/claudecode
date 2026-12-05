@@ -103,13 +103,13 @@ async def consultar_datajud(n: str) -> dict:
         return {"numero": formatar(n), "erro": "tribunal fora da consulta automática"}
     s = settings()
     try:
-        async with httpx.AsyncClient(timeout=20) as c:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(40, connect=15)) as c:
             r = await c.post(DATAJUD_URL.format(alias=alias),
                              headers={"Authorization": f"APIKey {s.datajud_api_key}",
                                       "Content-Type": "application/json"},
                              json={"query": {"match": {"numeroProcesso": n}}, "size": 5})
     except httpx.HTTPError as e:
-        log.warning("DataJud fora do ar (%s): %s", formatar(n), e)
+        log.warning("DataJud fora do ar (%s): %s %s", formatar(n), type(e).__name__, e)
         return {"numero": formatar(n), "erro": "consulta ao tribunal indisponível agora"}
     if r.status_code != 200:
         log.warning("DataJud respondeu %s para %s: %s", r.status_code, formatar(n), r.text[:200])
