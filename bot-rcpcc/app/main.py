@@ -128,7 +128,25 @@ async def debug_contato(secret: str = "", contact_id: str = ""):
     return {"campos": sorted(c.keys()), "isGroup": c.get("isGroup"), "tags": c.get("tags"),
             "tagIds": c.get("tagIds"), "personId": c.get("personId"), "isMyContact": c.get("isMyContact"),
             "defaultUserId": c.get("defaultUserId"), "hadChat": c.get("hadChat"), "conhecido": _contato_conhecido(c),
+            "tem_observacao": bool((c.get("note") or "").strip()), "perfil": db.get_lead(contact_id).get("_perfil"),
+            "status_dani": db.get_conversa(contact_id)["status"],
             "nomes": {k: c.get(k) for k in ("name", "internalName", "alternativeName")}}
+
+
+@app.get("/teste-andamento")
+async def teste_andamento(secret: str = "", numero: str = "", contact_id: str = ""):
+    """Confere a consulta de andamento: por número CNJ (testa a chave do DataJud) ou pelo contato do Digisac
+    (mostra exatamente o que a Dani receberia: notas 'Andamento:' + movimentações dos processos anotados)."""
+    from . import processos
+    if secret != settings().webhook_secret or not (numero or contact_id):
+        raise HTTPException(403)
+    if contact_id:
+        c = await digisac.get_contato(contact_id)
+        return {"perfil": db.get_lead(contact_id).get("_perfil"), **await processos.andamento_do_contato(c)}
+    nums = processos.numeros_cnj(numero)
+    if not nums:
+        return {"erro": "número CNJ inválido (confira os dígitos)"}
+    return await processos.consultar_datajud(nums[0])
 
 
 @app.get("/leads")
@@ -164,7 +182,7 @@ async def webhook(request: Request, secret: str = ""):
             db.get_conversa(cid)
             # alguém da equipe falou com esse contato: a Dani sai da conversa de vez (até /resetar-contato)
             db.salvar_conversa(cid, status="humano", followups=followup.TOTAL,
-                               pausado_ate=time.time() + s.pausa_humano_horas * 3600)
+                               pausado_ate=time.time() + _pausa_horas(cid) * 3600)
             log.info("Equipe falou com %s (usuário %s); Dani fora desta conversa", cid, m.get("userId"))
         return {"ok": True}
     if cid == db.kv_get("contato_advogado"):
@@ -248,46 +266,38 @@ async def _montar_conteudo(msgs: list[dict]) -> tuple[list[dict], bool]:
 async def _atender(cid: str, msgs: list[dict]):
     s = settings()
     conv = db.get_conversa(cid)
+    lead = db.get_lead(cid)
+    acolher = s.contato_conhecido_modo == "acolher"
+    eh_cliente = acolher and lead.get("_perfil") == "cliente"
     if conv["pausado_ate"] > time.time():
         log.info("Contato %s pausado (humano respondeu); robô calado", cid)
         return
+    if eh_cliente and conv["status"] == "humano":
+        # cliente que volta a escrever depois de um tempo sem a equipe falar: a Dani acolhe de novo.
+        # (lead novo que a equipe assumiu continua fora de vez; chamado aberto com atendente cala a Dani no webhook)
+        conv["status"] = "cliente"
+        db.salvar_conversa(cid, status="cliente")
+        log.info("Cliente %s voltou a escrever; Dani acolhe de novo", cid)
     if conv["fluxo"] != "rcpcc" and s.outras_areas_modo == "silencio":
         return  # só atua em lead do criativo; o resto fica com a equipe
     # agendar_manual NÃO cala: o lead pergunta "como recebo o link?" e não pode ficar no vácuo.
-    # Quando alguém da equipe responde no ticket, a pausa de 12h assume.
-    if conv["status"] in ("humano", "fechado", "ignorado", "conhecido"):
+    calar = ("humano", "fechado", "ignorado") + (("conhecido",) if s.contato_conhecido_modo == "silencio" else ())
+    if conv["status"] in calar:
         log.info("Contato %s com status %s; robô calado", cid, conv["status"])
         return  # equipe já está com o lead
-    if conv["status"] == "encerrado":
-        conv["status"] = "triagem"  # lead voltou: nova triagem, mesmo histórico
+    status_antes = conv["status"]
+    if conv["status"] in ("encerrado", "conhecido"):
+        conv["status"] = "triagem"  # voltou: nova triagem, mesmo histórico
 
-    conteudo, foi_audio = await _montar_conteudo(msgs)
-    nota_origem = (f"[sistema: lead veio do anúncio de revisão bancária ({conv['origem']}) - use o fluxo RCPCC]"
-                   if conv["fluxo"] == "rcpcc" else
-                   "[sistema: lead NÃO veio do anúncio de revisão bancária - aplique a TRIAGEM DE ÁREAS]")
-    if not conv["mensagens"] or conv["origem"] != db.get_lead(cid).get("_origem_informada"):
-        conteudo.insert(1, {"type": "text", "text": nota_origem})
-        lead = db.get_lead(cid); lead["_origem_informada"] = conv["origem"]
-        db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
-    if conv["followups"]:
-        conteudo.insert(1, {"type": "text", "text": "[nota do sistema: antes desta mensagem você enviou "
-                            f"{conv['followups']} lembrete(s) automático(s) porque o lead tinha sumido]"})
     contato = await digisac.get_contato(cid)
     ctx = agent.Contexto(contact_id=cid, telefone=(contato.get("data") or {}).get("number")
-                         or contato.get("number") or "", service_id=conv["service_id"])
+                         or contato.get("number") or "", nome=contato.get("name") or "",
+                         service_id=conv["service_id"])
     so_digitos = lambda x: "".join(ch for ch in str(x or "") if ch.isdigit())
     log.info("Contato %s: nome=%s numero=%s grupo=%s", cid, contato.get("name"), ctx.telefone, _eh_grupo(contato))
     if _eh_grupo(contato):
         db.salvar_conversa(cid, status="ignorado")
         log.info("Contato %s é um GRUPO; Dani não fala em grupos", cid)
-        return
-    sinais = _contato_conhecido(contato)
-    if sinais and s.contato_conhecido_modo == "observar":
-        log.info("OBSERVAR: contato %s seria tratado como conhecido (%s)", cid, ", ".join(sinais))
-    if sinais and conv["fluxo"] != "rcpcc" and s.contato_conhecido_modo == "silencio":
-        # cliente, parceiro ou pessoa já conhecida do escritório: a equipe atende como sempre
-        db.salvar_conversa(cid, status="conhecido")
-        log.info("Contato %s já é conhecido do escritório (%s); Dani não entra", cid, ", ".join(sinais))
         return
     proibidos = [n for n in [s.advogado_whatsapp, *s.lista("contatos_ignorados")] if len(so_digitos(n)) >= 8]
     if len(so_digitos(ctx.telefone)) >= 8 and any(so_digitos(ctx.telefone)[-8:] == so_digitos(n)[-8:]
@@ -298,8 +308,42 @@ async def _atender(cid: str, msgs: list[dict]):
         log.info("Contato %s (%s) está na lista de números ignorados; Dani não responde", cid, ctx.telefone)
         return
 
+    sinais = _contato_conhecido(contato)
+    nota_cliente = None
+    if sinais and s.contato_conhecido_modo == "observar":
+        log.info("OBSERVAR: contato %s seria tratado como conhecido (%s)", cid, ", ".join(sinais))
+    if sinais and conv["fluxo"] != "rcpcc" and s.contato_conhecido_modo == "silencio":
+        # cliente, parceiro ou pessoa já conhecida do escritório: a equipe atende como sempre
+        db.salvar_conversa(cid, status="conhecido")
+        log.info("Contato %s já é conhecido do escritório (%s); Dani não entra", cid, ", ".join(sinais))
+        return
+    primeira_vez = (status_antes == "triagem" and not conv["mensagens"]) or status_antes in ("encerrado", "conhecido")
+    if acolher and sinais and (primeira_vez or eh_cliente) and conv["status"] in ("triagem", "cliente"):
+        if not eh_cliente:
+            nota_cliente = _nota_cliente(contato, sinais)
+            lead["_perfil"] = "cliente"
+            db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
+            log.info("Contato %s reconhecido como cliente/parceiro (%s); Dani acolhe sem funil", cid,
+                     ", ".join(sinais))
+        conv["status"] = "cliente"
+        db.salvar_conversa(cid, status="cliente")
+
+    conteudo, foi_audio = await _montar_conteudo(msgs)
+    nota_origem = (f"[sistema: lead veio do anúncio de revisão bancária ({conv['origem']}) - use o fluxo RCPCC]"
+                   if conv["fluxo"] == "rcpcc" else
+                   "[sistema: lead NÃO veio do anúncio de revisão bancária - aplique a TRIAGEM DE ÁREAS]")
+    if not conv["mensagens"] or conv["origem"] != lead.get("_origem_informada"):
+        conteudo.insert(1, {"type": "text", "text": nota_origem})
+        lead = db.get_lead(cid); lead["_origem_informada"] = conv["origem"]
+        db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
+    if nota_cliente:
+        conteudo.insert(1, {"type": "text", "text": nota_cliente})
+    if conv["followups"]:
+        conteudo.insert(1, {"type": "text", "text": "[nota do sistema: antes desta mensagem você enviou "
+                            f"{conv['followups']} lembrete(s) automático(s) porque o lead tinha sumido]"})
+
     texto, historico = await agent.responder(ctx, conv["mensagens"], conteudo)
-    calado = ("humano", "ignorado", "fechado", "conhecido")
+    calado = calar
     if db.get_conversa(cid)["status"] in calado:
         # alguém da equipe entrou na conversa enquanto a Dani pensava: ela não envia nada
         log.info("Equipe entrou em %s durante a resposta; Dani descartou a resposta", cid)
@@ -322,10 +366,35 @@ async def _atender(cid: str, msgs: list[dict]):
     # relê o status: se a equipe entrou durante o envio, não sobrescreve com o status antigo
     atual = db.get_conversa(cid)["status"]
     novo = atual if atual in calado and not ctx.status_novo else (ctx.status_novo or atual)
+    extra = {}
+    if novo == "humano" and atual != "humano":
+        # a Dani acabou de passar para a equipe: não responde ao "obrigado" nem volta antes da pausa
+        extra["pausado_ate"] = time.time() + _pausa_horas(cid) * 3600
     db.salvar_conversa(cid, mensagens=historico, status=novo,
-                       ultimo_contato=time.time(), followups=0, followup_em=0)
+                       ultimo_contato=time.time(), followups=0, followup_em=0, **extra)
     if "encerrar" in ctx.eventos:
         await digisac.encerrar_ticket(cid)
+
+
+def _pausa_horas(cid: str) -> int:
+    s = settings()
+    return s.pausa_cliente_horas if db.get_lead(cid).get("_perfil") == "cliente" else s.pausa_humano_horas
+
+
+def _nota_cliente(c: dict, sinais: list[str]) -> str:
+    """Nota para a Dani quando o contato já é conhecido do escritório."""
+    from . import processos
+    partes = [f"[sistema: CONTATO JÁ CONHECIDO do escritório ({', '.join(sinais)}). Use o MODO CLIENTE/PARCEIRO; "
+              "esta nota prevalece sobre a nota de origem.",
+              f"Nome no WhatsApp: {c.get('name') or 'não informado'}."]
+    if c.get("internalName"):
+        partes.append(f"Nome interno no escritório: {c['internalName']} (uso interno: serve para você entender quem "
+                      "é; NUNCA mostre ao contato; cumprimente só pelo primeiro nome).")
+    obs = c.get("note") or ""
+    if processos.andamento_da_equipe(obs) or processos.numeros_cnj(obs):
+        partes.append("Há andamento anotado pela equipe: se a pessoa pedir notícia do caso, use "
+                      "`consultar_andamento`.")
+    return " ".join(partes) + "]"
 
 
 def _contato_conhecido(c: dict) -> list[str]:
@@ -339,6 +408,8 @@ def _contato_conhecido(c: dict) -> list[str]:
         sinais.append("tem atendente fixo")
     if c.get("isMyContact"):
         sinais.append("salvo na agenda do celular do escritório")
+    if (c.get("note") or "").strip():
+        sinais.append("tem observação da equipe no Digisac")
     return sinais
 
 

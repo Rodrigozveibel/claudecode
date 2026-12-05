@@ -64,8 +64,14 @@ class Settings(BaseSettings):
     advogado_cpf: str = ""
     # números (com DDD) ou IDs de contato com quem a Dani nunca conversa, separados por vírgula
     contatos_ignorados: str = ""
-    # contato já conhecido (nome interno, pessoa vinculada, atendente fixo ou salvo na agenda): silencio | atender
-    contato_conhecido_modo: str = "silencio"  # silencio | observar (só registra) | atender
+    # contato já conhecido do escritório (nome interno, pessoa vinculada, atendente fixo, observação ou salvo na
+    # agenda): acolher = Dani reconhece e atende como cliente/parceiro, sem funil de venda | silencio | observar
+    contato_conhecido_modo: str = "acolher"
+    # horas que a Dani espera, depois da última mensagem da equipe, para voltar a acolher um CLIENTE que escrever
+    # de novo (lead novo continua fora de vez). Chamado aberto com atendente humano sempre cala a Dani.
+    pausa_cliente_horas: int = 24
+    # chave pública da API do DataJud (CNJ). O CNJ troca de tempos em tempos: a vigente fica na wiki do DataJud.
+    datajud_api_key: str = "cDZHYzlZa0JadVREZDJCendQbXY6SkJlTzNjLV9TRENyQk1RdnFKZGRQdw=="
     digisac_departamento_cobranca_id: str = ""      # vazio = vai para o departamento de atendimento
     digisac_departamento_imobiliario_id: str = ""   # vazio = vai para o departamento de atendimento
     advogado_estado_civil: str = "casado"

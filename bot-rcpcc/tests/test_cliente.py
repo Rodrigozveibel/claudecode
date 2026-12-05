@@ -1,0 +1,157 @@
+"""Modo cliente/parceiro e consulta de andamento."""
+import asyncio
+import time
+
+import pytest
+
+
+def _cnj_valido(seq="1234567", ano="2023", j="8", tr="26", origem="0577") -> str:
+    resto = int(seq + ano + j + tr + origem + "00") % 97
+    return f"{seq}-{98 - resto:02d}.{ano}.{j}.{tr}.{origem}"
+
+
+def test_numero_cnj_confere_digito_e_tribunal():
+    from app import processos
+    n = _cnj_valido()
+    errado = n[:8] + str((int(n[8]) + 1) % 10) + n[9:]
+    assert processos.numeros_cnj(f"proc {n} e {errado} e tel 12997148528") == [n.replace("-", "").replace(".", "")]
+    so = processos.numeros_cnj(n)[0]
+    assert processos.formatar(so) == n
+    assert processos.alias_tribunal(so) == "tjsp"
+    assert processos.alias_tribunal(processos.numeros_cnj(_cnj_valido(j="8", tr="07"))[0]) == "tjdft"
+    assert processos.alias_tribunal(processos.numeros_cnj(_cnj_valido(j="4", tr="03"))[0]) == "trf3"
+    assert processos.alias_tribunal(processos.numeros_cnj(_cnj_valido(j="5", tr="15"))[0]) == "trt15"
+
+
+def test_so_linhas_de_andamento_saem_da_observacao():
+    from app import processos
+    obs = "Cliente desde 2022, paga com atraso\nAndamento: notificação ao Itaú protocolada em 10/11\n" \
+          "andamento - aguardando resposta do banco\nNÃO comentar honorários"
+    assert processos.andamento_da_equipe(obs) == ["notificação ao Itaú protocolada em 10/11",
+                                                  "aguardando resposta do banco"]
+
+
+def test_resumo_datajud_ordena_e_formata():
+    from app import processos
+    n = processos.numeros_cnj(_cnj_valido())[0]
+    hits = [{"_source": {"classe": {"nome": "Procedimento Comum Cível"}, "orgaoJulgador": {"nome": "1ª Vara"},
+                         "grau": "G1", "movimentos": [
+                             {"nome": "Distribuição", "dataHora": "2023-01-10T10:00:00.000Z"},
+                             {"nome": "Conclusão", "dataHora": "2024-05-02T09:00:00.000Z",
+                              "complementosTabelados": [{"descricao": "para decisão"}]}]}}]
+    r = processos._resumir(hits, n, "tjsp")
+    assert r["ultimas_movimentacoes"][0] == {"data": "02/05/2024", "movimento": "Conclusão",
+                                             "detalhe": "para decisão"}
+    assert r["tribunal"] == "TJSP" and r["classe"] == "Procedimento Comum Cível"
+
+
+def test_observacao_conta_como_contato_conhecido():
+    from app.main import _contato_conhecido
+    assert _contato_conhecido({"note": "Andamento: aguardando banco"})
+    assert not _contato_conhecido({"note": "   "})
+
+
+@pytest.fixture
+def ambiente(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "cli.db"))
+    monkeypatch.setenv("WEBHOOK_SECRET", "x")
+    monkeypatch.setenv("CONTATO_CONHECIDO_MODO", "acolher")
+    from app import config, db, digisac, agent, main
+    config.settings.cache_clear(); db._conn = None
+    contatos, chamadas, enviados = {}, [], []
+
+    async def get_contato(cid):
+        return contatos.get(cid, {})
+
+    async def enviar_texto(cid, texto, service_id=None):
+        enviados.append((cid, texto))
+
+    async def responder(ctx, historico, conteudo):
+        chamadas.append((ctx.contact_id, conteudo))
+        if any("transfere" in (b.get("text") or "") for b in conteudo):
+            ctx.status_novo = "humano"
+        return "Oi! Em que posso ajudar?", historico + [{"role": "user", "content": conteudo}]
+
+    async def montar(msgs):
+        return [{"type": "text", "text": "[recebido]"}] + [{"type": "text", "text": m["text"]} for m in msgs], False
+
+    monkeypatch.setattr(digisac, "get_contato", get_contato)
+    monkeypatch.setattr(digisac, "enviar_texto", enviar_texto)
+    monkeypatch.setattr(agent, "responder", responder)
+    monkeypatch.setattr(main, "_montar_conteudo", montar)
+    dormir = asyncio.sleep
+    monkeypatch.setattr(main.asyncio, "sleep", lambda *_: dormir(0))
+    yield db, main, contatos, chamadas, enviados
+    config.settings.cache_clear(); db._conn = None
+
+
+def _textos(conteudo):
+    return " ".join(b.get("text") or "" for b in conteudo)
+
+
+def test_cliente_conhecido_e_acolhido_sem_funil(ambiente):
+    db, main, contatos, chamadas, enviados = ambiente
+    contatos["cli1"] = {"name": "Tadeu Félix", "internalName": "Tadeu - escritório parceiro",
+                        "data": {"number": "5511999990000"}, "note": "Andamento: aguardando banco"}
+    db.get_conversa("cli1"); db.salvar_conversa("cli1", fluxo="geral", origem="outro")
+    asyncio.run(main._atender("cli1", [{"text": "Oi, alguma novidade do meu caso?"}]))
+    texto = _textos(chamadas[-1][1])
+    assert "CONTATO JÁ CONHECIDO" in texto and "consultar_andamento" in texto
+    assert db.get_conversa("cli1")["status"] == "cliente"
+    assert db.get_lead("cli1")["_perfil"] == "cliente"
+    assert enviados  # a Dani respondeu
+
+
+def test_lead_novo_nao_vira_cliente(ambiente):
+    db, main, contatos, chamadas, _ = ambiente
+    contatos["lead1"] = {"name": "Maria", "data": {"number": "5512988887777"}}
+    db.get_conversa("lead1"); db.salvar_conversa("lead1", fluxo="rcpcc", origem="anuncio")
+    asyncio.run(main._atender("lead1", [{"text": "Quero revisar meu contrato"}]))
+    assert "CONTATO JÁ CONHECIDO" not in _textos(chamadas[-1][1])
+    assert db.get_conversa("lead1")["status"] == "triagem"
+
+
+def test_cliente_volta_depois_da_pausa_mas_lead_assumido_nao(ambiente):
+    db, main, contatos, chamadas, enviados = ambiente
+    contatos["cli2"] = {"name": "Ana", "isMyContact": True, "data": {"number": "5512977776666"}}
+    db.get_conversa("cli2"); db.salvar_conversa("cli2", fluxo="geral", origem="outro")
+    # Dani acolhe e transfere: fica calada durante a pausa (não responde ao "obrigado")
+    asyncio.run(main._atender("cli2", [{"text": "preciso falar com o Dr, transfere por favor"}]))
+    conv = db.get_conversa("cli2")
+    assert conv["status"] == "humano" and conv["pausado_ate"] > time.time() + 20 * 3600
+    n = len(chamadas)
+    asyncio.run(main._atender("cli2", [{"text": "obrigada!"}]))
+    assert len(chamadas) == n
+    # dias depois, a cliente escreve de novo: a Dani acolhe outra vez
+    db.salvar_conversa("cli2", pausado_ate=time.time() - 1)
+    asyncio.run(main._atender("cli2", [{"text": "oi, tudo bem? mandei um documento"}]))
+    assert len(chamadas) == n + 1 and db.get_conversa("cli2")["status"] == "cliente"
+    # lead comum que a equipe assumiu continua fora, mesmo depois da pausa
+    contatos["lead2"] = {"name": "João", "data": {"number": "5512966665555"}}
+    db.get_conversa("lead2"); db.salvar_conversa("lead2", status="humano", pausado_ate=time.time() - 1)
+    asyncio.run(main._atender("lead2", [{"text": "oi"}]))
+    assert len(chamadas) == n + 1
+
+
+def test_status_conhecido_antigo_passa_a_ser_acolhido(ambiente):
+    db, main, contatos, chamadas, _ = ambiente
+    contatos["cli3"] = {"name": "Eduardo", "internalName": "Eduardo filho da Monica", "data": {"number": "5512955554444"}}
+    db.get_conversa("cli3"); db.salvar_conversa("cli3", status="conhecido", fluxo="geral", origem="outro")
+    asyncio.run(main._atender("cli3", [{"text": "bom dia"}]))
+    assert chamadas and db.get_conversa("cli3")["status"] == "cliente"
+
+
+def test_aviso_ao_advogado_identifica_cliente(ambiente, monkeypatch):
+    db, main, contatos, _, _ = ambiente
+    from app import agent, digisac
+    avisos = []
+
+    async def enviar_num(numero, texto):
+        avisos.append(texto)
+
+    monkeypatch.setattr(digisac, "enviar_texto_numero", enviar_num)
+    monkeypatch.setattr(agent, "settings", lambda: type("S", (), {"advogado_whatsapp": "5512997148528"})())
+    db.salvar_lead("cli4", {"_perfil": "cliente"}, None, None)
+    ctx = agent.Contexto(contact_id="cli4", telefone="5512944443333", nome="Carla Souza")
+    asyncio.run(agent._avisar_advogado(ctx, "Transferência para humano", "cliente atual\nquer novidade"))
+    assert "Cliente/parceiro: Carla Souza" in avisos[0] and "Score" not in avisos[0]

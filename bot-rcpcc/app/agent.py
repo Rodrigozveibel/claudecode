@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 import anthropic
 
-from . import agenda, audio, bacen, db, digisac, documentos, honorarios
+from . import agenda, audio, bacen, db, digisac, documentos, honorarios, processos
 from .config import settings
 from .prompts import system_prompt
 from .score import pontuar
@@ -162,6 +162,12 @@ TOOLS = [
                "datas": _nullable("string", "Datas importantes (contrato, entrega prevista, vencimento...)"),
                "documentos": _nullable("string", "Documentos que o lead tem ou enviou"),
            }),
+    _livre("consultar_andamento",
+            "Busca o andamento do caso de um CLIENTE do escritório: as notas de andamento que a equipe deixou no "
+            "contato dele e as últimas movimentações públicas dos processos anotados (DataJud/CNJ). Use só "
+            "quando um cliente pedir notícia do caso. Não recebe número de processo: só consulta o que a equipe "
+            "anotou no contato desta conversa.",
+            {}),
     _strict("transferir_humano",
             "Passa a conversa para a equipe humana e avisa o advogado.",
             {
@@ -180,6 +186,7 @@ TOOLS = [
 class Contexto:
     contact_id: str
     telefone: str = ""
+    nome: str = ""
     service_id: str | None = None
     status_novo: str | None = None
     eventos: list[str] = field(default_factory=list)
@@ -188,9 +195,12 @@ class Contexto:
 async def _avisar_advogado(ctx: Contexto, titulo: str, corpo: str) -> None:
     s = settings()
     lead = db.get_lead(ctx.contact_id)
-    texto = (f"*{titulo}*\n{corpo}\n\nLead: {lead.get('nome') or '-'} | {ctx.telefone or ctx.contact_id}\n"
-             f"Score: {lead.get('_score')} ({lead.get('_classificacao')})\n"
-             f"Motivos: {', '.join(lead.get('_motivos', []))}")
+    cliente = lead.get("_perfil") == "cliente"
+    texto = (f"*{titulo}*\n{corpo}\n\n{'Cliente/parceiro' if cliente else 'Lead'}: "
+             f"{lead.get('nome') or ctx.nome or '-'} | {ctx.telefone or ctx.contact_id}")
+    if lead.get("_score") is not None or lead.get("_classificacao"):
+        texto += (f"\nScore: {lead.get('_score')} ({lead.get('_classificacao')})\n"
+                  f"Motivos: {', '.join(lead.get('_motivos', []))}")
     if s.advogado_whatsapp:
         try:
             await digisac.enviar_texto_numero(s.advogado_whatsapp, texto)
@@ -377,6 +387,20 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
             lead.update({"_classificacao": classe, "_motivos": [f"{args['area']}: {args['tipo']}"]})
             db.salvar_lead(ctx.contact_id, lead, None, classe)
             return json.dumps({"ok": True, "classificacao": classe})
+
+        if nome == "consultar_andamento":
+            dados = await processos.andamento_do_contato(await digisac.get_contato(ctx.contact_id))
+            if not dados["andamento_da_equipe"] and not dados["processos"]:
+                return json.dumps({"encontrado": False, "instrucao": "A equipe não deixou andamento anotado para "
+                                   "este contato. Diga que vai pedir a atualização à equipe responsável e chame "
+                                   "`transferir_humano` com o pedido."}, ensure_ascii=False)
+            return json.dumps({"encontrado": True, **dados, "instrucao": (
+                "Explique em linguagem simples, com as datas. Notas da equipe: repasse com suas palavras. "
+                "Movimentações do tribunal: diga que é o registro público do processo e traduza o termo técnico "
+                "(ex.: 'conclusos' = o processo está com o juiz para analisar). Se houver decisão, sentença, "
+                "acórdão, liminar, audiência, intimação ou prazo: informe o fato e a data SEM interpretar se é bom "
+                "ou ruim, diga que o Dr. Rodrigo vai explicar e chame `transferir_humano`. Nunca invente "
+                "andamento e nunca preveja prazo ou resultado.")}, ensure_ascii=False)
 
         if nome == "transferir_humano":
             ctx.status_novo = "humano"
