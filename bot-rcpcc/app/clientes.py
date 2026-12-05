@@ -9,7 +9,7 @@ dizer um nome que está na lista.
 
 Força do reconhecimento:
   forte -> o nome bate com UM cliente: nome + sobrenome final, ou 3 partes do nome, ou nome de empresa distintivo
-  fraca -> parece, mas é ambíguo (ex.: "José Carlos", que bate com dois clientes): a Dani confirma na conversa
+  fraca -> parece, mas é ambíguo (ex.: só nome e nome do meio, que podem bater com mais de um cliente): a Dani confirma na conversa
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ _GENERICAS_PJ = {
     "relojoaria", "instalacao", "vidros", "telas", "importacao", "acessorios", "industriais", "desenvolvimento",
     "empresarial", "associacao", "assoc", "amigos", "loteamento", "buffet", "eventos", "marmoraria", "eco",
     "nova", "geracao", "casa", "telhas", "lancha", "professores", "servidores", "magisterio", "oficial", "sp",
-    # cidades e região: "Silva Imóveis Taubaté" não pode virar o cliente "Taubaté Imóveis"
+    # cidades e região: "Silva Padaria Cidade X" não pode virar o cliente "Padaria Cidade X"
     "taubate", "ubatuba", "tremembe", "pinda", "pindamonhangaba", "cacapava", "jacarei", "sjc", "sao", "jose",
     "campos", "jordao", "vale", "paraiba", "litoral", "norte",
 }
@@ -54,7 +54,7 @@ def tokens_empresa(nome: str) -> list[str]:
 
 def montar_cadastro(pessoas_juridicas: list[str], pessoas_fisicas: list[str]) -> list[dict]:
     """Transforma a lista do escritório em entradas pesquisáveis. Parênteses viram nomes alternativos:
-    'Amigos Charter Ltda (Lancha Amigos Ubatuba)' e 'Sidnei (Total Oficina / Casa Tremembé)'."""
+    'Grupo Alfa Ltda (Restaurante Beira Rio)' e 'Tiago (Oficina do Tiago / Bar do Porto)'."""
     cadastro = []
     for tipo, nomes in (("pj", pessoas_juridicas), ("pf", pessoas_fisicas)):
         for bruto in nomes:
@@ -88,10 +88,10 @@ def _casa_empresa(cand: list[str], alvo: list[str]) -> str | None:
     if not cand or not alvo:
         return None
     if set(cand) == set(alvo):
-        # nome idêntico ao da lista ("Ubatuba Eco Hotel"); com uma palavra só ("Sbruzzi") a Dani confirma
+        # nome idêntico ao da lista ("Padaria Estrela Dourada"); com uma palavra só ("Zorbex") a Dani confirma
         return "forte" if len(alvo) >= 2 or (alvo[0] not in _GENERICAS_PJ and len(alvo[0]) >= 5) else "fraca"
     if len(cand) == 1:
-        # uma palavra que aparece no nome da empresa ("Pindatur", "Cardoso"): pode ser sobrenome, confirma
+        # uma palavra que aparece no nome da empresa ("Zorbex", "Prado"): pode ser sobrenome, confirma
         return "fraca" if cand[0] in alvo and cand[0] not in _GENERICAS_PJ and len(cand[0]) >= 5 else None
     if set(alvo) <= set(cand) and len(cand) <= len(alvo) + 2:
         # o contato tem palavras a mais ("Silva Ferragens Taubaté" x cliente "Taubaté Ferragens"): pode ser outra
