@@ -172,3 +172,19 @@ def test_ferramenta_andamento_sem_dados_manda_transferir(monkeypatch):
     r = json.loads(asyncio.run(agent.executar_tool(agent.Contexto(contact_id="z"), "consultar_andamento", {})))
     assert r["encontrado"] is False and "transferir_humano" in r["instrucao"]
     assert "Cliente antigo" not in json.dumps(r, ensure_ascii=False)  # anotação interna nunca vaza
+
+
+def test_cliente_rotulado_pela_equipe_volta_a_ser_acolhido(ambiente):
+    db, main, contatos, chamadas, _ = ambiente
+    # Eduardo: equipe atendeu antes desta versão e deu nome interno -> Dani acolhe depois da pausa
+    contatos["cli5"] = {"name": "Eduardo", "internalName": "Eduardo - Filho da Monica", "data": {"number": "551291"}}
+    db.get_conversa("cli5"); db.salvar_conversa("cli5", status="humano", fluxo="geral", pausado_ate=time.time() - 1)
+    asyncio.run(main._atender("cli5", [{"text": "bom dia, Dani"}]))
+    assert chamadas and "CONTATO JÁ CONHECIDO" in _textos(chamadas[-1][1])
+    assert db.get_conversa("cli5")["status"] == "cliente" and db.get_lead("cli5")["_perfil"] == "cliente"
+    # só salvo na agenda (pode ser lead em negociação com a equipe): continua fora
+    n = len(chamadas)
+    contatos["lead3"] = {"name": "Mario", "isMyContact": True, "data": {"number": "551292"}}
+    db.get_conversa("lead3"); db.salvar_conversa("lead3", status="humano", fluxo="geral", pausado_ate=time.time() - 1)
+    asyncio.run(main._atender("lead3", [{"text": "oi"}]))
+    assert len(chamadas) == n

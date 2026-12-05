@@ -272,14 +272,23 @@ async def _atender(cid: str, msgs: list[dict]):
     if conv["pausado_ate"] > time.time():
         log.info("Contato %s pausado (humano respondeu); robô calado", cid)
         return
+    if conv["fluxo"] != "rcpcc" and s.outras_areas_modo == "silencio":
+        return  # só atua em lead do criativo; o resto fica com a equipe
+    contato = await digisac.get_contato(cid)
+    nota_cliente = None
+    if acolher and not eh_cliente and conv["status"] == "humano" and _sinal_forte_de_cliente(contato) \
+            and not _eh_grupo(contato):
+        # a equipe já atendeu e identificou como cliente (nome interno, pessoa vinculada ou observação)
+        eh_cliente = True
+        nota_cliente = _nota_cliente(contato, _contato_conhecido(contato))
+        lead["_perfil"] = "cliente"
+        db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
     if eh_cliente and conv["status"] == "humano":
         # cliente que volta a escrever depois de um tempo sem a equipe falar: a Dani acolhe de novo.
         # (lead novo que a equipe assumiu continua fora de vez; chamado aberto com atendente cala a Dani no webhook)
         conv["status"] = "cliente"
         db.salvar_conversa(cid, status="cliente")
         log.info("Cliente %s voltou a escrever; Dani acolhe de novo", cid)
-    if conv["fluxo"] != "rcpcc" and s.outras_areas_modo == "silencio":
-        return  # só atua em lead do criativo; o resto fica com a equipe
     # agendar_manual NÃO cala: o lead pergunta "como recebo o link?" e não pode ficar no vácuo.
     calar = ("humano", "fechado", "ignorado") + (("conhecido",) if s.contato_conhecido_modo == "silencio" else ())
     if conv["status"] in calar:
@@ -289,7 +298,6 @@ async def _atender(cid: str, msgs: list[dict]):
     if conv["status"] in ("encerrado", "conhecido"):
         conv["status"] = "triagem"  # voltou: nova triagem, mesmo histórico
 
-    contato = await digisac.get_contato(cid)
     ctx = agent.Contexto(contact_id=cid, telefone=(contato.get("data") or {}).get("number")
                          or contato.get("number") or "", nome=contato.get("name") or "",
                          service_id=conv["service_id"])
@@ -309,7 +317,6 @@ async def _atender(cid: str, msgs: list[dict]):
         return
 
     sinais = _contato_conhecido(contato)
-    nota_cliente = None
     if sinais and s.contato_conhecido_modo == "observar":
         log.info("OBSERVAR: contato %s seria tratado como conhecido (%s)", cid, ", ".join(sinais))
     if sinais and conv["fluxo"] != "rcpcc" and s.contato_conhecido_modo == "silencio":
@@ -318,7 +325,8 @@ async def _atender(cid: str, msgs: list[dict]):
         log.info("Contato %s já é conhecido do escritório (%s); Dani não entra", cid, ", ".join(sinais))
         return
     primeira_vez = (status_antes == "triagem" and not conv["mensagens"]) or status_antes in ("encerrado", "conhecido")
-    if acolher and sinais and (primeira_vez or eh_cliente) and conv["status"] in ("triagem", "cliente"):
+    if acolher and sinais and (primeira_vez or eh_cliente or _sinal_forte_de_cliente(contato)) \
+            and conv["status"] in ("triagem", "cliente"):
         if not eh_cliente:
             nota_cliente = _nota_cliente(contato, sinais)
             lead["_perfil"] = "cliente"
@@ -395,6 +403,12 @@ def _nota_cliente(c: dict, sinais: list[str]) -> str:
         partes.append("Há andamento anotado pela equipe: se a pessoa pedir notícia do caso, use "
                       "`consultar_andamento`.")
     return " ".join(partes) + "]"
+
+
+def _sinal_forte_de_cliente(c: dict) -> bool:
+    """Sinais que a equipe coloca de propósito. 'Salvo na agenda' e 'atendente fixo' não bastam: lead em
+    negociação também fica salvo, e a Dani não pode voltar a uma conversa que a equipe está conduzindo."""
+    return bool(c.get("internalName") or c.get("personId") or (c.get("note") or "").strip())
 
 
 def _contato_conhecido(c: dict) -> list[str]:
