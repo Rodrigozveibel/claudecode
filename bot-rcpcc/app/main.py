@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Request
 
-from . import agent, audio, db, digisac, followup, origem
+from . import agent, audio, clientes, db, digisac, followup, origem
 from .config import settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -131,6 +131,31 @@ async def debug_contato(secret: str = "", contact_id: str = ""):
             "tem_observacao": bool((c.get("note") or "").strip()), "perfil": db.get_lead(contact_id).get("_perfil"),
             "status_dani": db.get_conversa(contact_id)["status"],
             "nomes": {k: c.get(k) for k in ("name", "internalName", "alternativeName")}}
+
+
+@app.post("/clientes")
+async def cadastrar_clientes(request: Request, secret: str = ""):
+    """Recebe o cadastro de clientes {"pessoas_juridicas": [...], "pessoas_fisicas": [...]} e SUBSTITUI o atual.
+    Fica só no banco de dados do servidor (nunca no GitHub)."""
+    if secret != settings().webhook_secret:
+        raise HTTPException(403)
+    d = await request.json()
+    cad = clientes.montar_cadastro(d.get("pessoas_juridicas") or [], d.get("pessoas_fisicas") or [])
+    clientes.salvar(cad)
+    return {"ok": True, "pessoas_juridicas": sum(c["tipo"] == "pj" for c in cad),
+            "pessoas_fisicas": sum(c["tipo"] == "pf" for c in cad)}
+
+
+@app.get("/clientes")
+async def contar_clientes(secret: str = "", nome: str = ""):
+    """Sem nome: só a contagem (a lista não sai do servidor). Com nome: testa o reconhecimento."""
+    if secret != settings().webhook_secret:
+        raise HTTPException(403)
+    cad = clientes.carregar()
+    r = {"pessoas_juridicas": sum(c["tipo"] == "pj" for c in cad), "pessoas_fisicas": sum(c["tipo"] == "pf" for c in cad)}
+    if nome:
+        r["teste"] = clientes.reconhecer(nome, cad)
+    return r
 
 
 @app.get("/teste-andamento")
@@ -346,6 +371,12 @@ async def _atender(cid: str, msgs: list[dict]):
         db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
     if nota_cliente:
         conteudo.insert(1, {"type": "text", "text": nota_cliente})
+    elif primeira_vez and conv["status"] != "cliente" and (talvez := _na_lista_de_clientes(contato)):
+        conteudo.insert(1, {"type": "text", "text": (
+            "[sistema: o nome deste contato parece com o de cliente(s) do escritório "
+            f"({'; '.join(talvez['clientes'])}), mas não dá para ter certeza. Acolha e, antes de qualquer pergunta "
+            "de venda, pergunte com naturalidade se a pessoa já é cliente do escritório. Se for, chame "
+            "`verificar_cliente` com o nome completo (ou o nome da empresa) e siga o MODO CLIENTE/PARCEIRO.]")})
     if conv["followups"]:
         conteudo.insert(1, {"type": "text", "text": "[nota do sistema: antes desta mensagem você enviou "
                             f"{conv['followups']} lembrete(s) automático(s) porque o lead tinha sumido]"})
@@ -405,10 +436,18 @@ def _nota_cliente(c: dict, sinais: list[str]) -> str:
     return " ".join(partes) + "]"
 
 
+def _na_lista_de_clientes(c: dict) -> dict | None:
+    """Confere o nome do WhatsApp e o nome interno do Digisac no cadastro de clientes (o mais forte vence)."""
+    achados = [r for r in (clientes.reconhecer(c.get("internalName")), clientes.reconhecer(c.get("name"))) if r]
+    return next((r for r in achados if r["forca"] == "forte"), achados[0] if achados else None)
+
+
 def _sinal_forte_de_cliente(c: dict) -> bool:
     """Sinais que a equipe coloca de propósito. 'Salvo na agenda' e 'atendente fixo' não bastam: lead em
     negociação também fica salvo, e a Dani não pode voltar a uma conversa que a equipe está conduzindo."""
-    return bool(c.get("internalName") or c.get("personId") or (c.get("note") or "").strip())
+    lista = _na_lista_de_clientes(c)
+    return bool(c.get("internalName") or c.get("personId") or (c.get("note") or "").strip()
+                or (lista and lista["forca"] == "forte"))
 
 
 def _contato_conhecido(c: dict) -> list[str]:
@@ -424,6 +463,9 @@ def _contato_conhecido(c: dict) -> list[str]:
         sinais.append("salvo na agenda do celular do escritório")
     if (c.get("note") or "").strip():
         sinais.append("tem observação da equipe no Digisac")
+    lista = _na_lista_de_clientes(c)
+    if lista and lista["forca"] == "forte":
+        sinais.append(f"nome bate com o cliente '{lista['clientes'][0]}' do cadastro do escritório")
     return sinais
 
 

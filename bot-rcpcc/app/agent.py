@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 import anthropic
 
-from . import agenda, audio, bacen, db, digisac, documentos, honorarios, processos
+from . import agenda, audio, bacen, clientes, db, digisac, documentos, honorarios, processos
 from .config import settings
 from .prompts import system_prompt
 from .score import pontuar
@@ -162,6 +162,11 @@ TOOLS = [
                "datas": _nullable("string", "Datas importantes (contrato, entrega prevista, vencimento...)"),
                "documentos": _nullable("string", "Documentos que o lead tem ou enviou"),
            }),
+    _strict("verificar_cliente",
+            "Confere no cadastro do escritório se a pessoa (ou a empresa) já é cliente, pelo nome completo ou "
+            "nome da empresa que ela informou. Use quando a pessoa disser que é cliente ou quando o sistema "
+            "indicar que o nome parece com o de um cliente. Nunca conte à pessoa que existe um cadastro ou lista.",
+            {"nome": {"type": "string", "description": "Nome completo da pessoa ou nome da empresa"}}),
     _livre("consultar_andamento",
             "Busca o andamento do caso de um CLIENTE do escritório: as notas de andamento que a equipe deixou no "
             "contato dele e as últimas movimentações públicas dos processos anotados (DataJud/CNJ). Use só "
@@ -198,6 +203,8 @@ async def _avisar_advogado(ctx: Contexto, titulo: str, corpo: str) -> None:
     cliente = lead.get("_perfil") == "cliente"
     texto = (f"*{titulo}*\n{corpo}\n\n{'Cliente/parceiro' if cliente else 'Lead'}: "
              f"{lead.get('nome') or ctx.nome or '-'} | {ctx.telefone or ctx.contact_id}")
+    if lead.get("cliente_cadastro"):
+        texto += f"\nNo cadastro de clientes: {lead['cliente_cadastro']}"
     if lead.get("_score") is not None or lead.get("_classificacao"):
         texto += (f"\nScore: {lead.get('_score')} ({lead.get('_classificacao')})\n"
                   f"Motivos: {', '.join(lead.get('_motivos', []))}")
@@ -387,6 +394,24 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
             lead.update({"_classificacao": classe, "_motivos": [f"{args['area']}: {args['tipo']}"]})
             db.salvar_lead(ctx.contact_id, lead, None, classe)
             return json.dumps({"ok": True, "classificacao": classe})
+
+        if nome == "verificar_cliente":
+            r = clientes.reconhecer(args.get("nome"))
+            if r and r["forca"] == "forte":
+                lead = db.get_lead(ctx.contact_id)
+                lead.update({"_perfil": "cliente", "cliente_cadastro": r["clientes"][0]})
+                db.salvar_lead(ctx.contact_id, lead, lead.get("_score"), lead.get("_classificacao"))
+                ctx.status_novo = "cliente"
+                return json.dumps({"cliente": True, "cadastro": r["clientes"][0], "instrucao":
+                                   "É cliente. Siga o MODO CLIENTE/PARCEIRO, sem funil de venda."}, ensure_ascii=False)
+            if r:
+                return json.dumps({"cliente": "talvez", "parecidos": r["clientes"], "instrucao":
+                                   "Nome parecido com o de mais de um cliente ou incompleto. Peça com naturalidade "
+                                   "o nome completo (ou o nome da empresa) e confira de novo."}, ensure_ascii=False)
+            return json.dumps({"cliente": False, "instrucao":
+                               "Não encontrado no cadastro, que pode estar incompleto. Se a pessoa afirma que é "
+                               "cliente, trate como cliente (MODO CLIENTE/PARCEIRO) e diga no resumo da "
+                               "transferência que o nome não foi achado no cadastro."}, ensure_ascii=False)
 
         if nome == "consultar_andamento":
             dados = await processos.andamento_do_contato(await digisac.get_contato(ctx.contact_id))

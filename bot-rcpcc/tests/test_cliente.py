@@ -212,3 +212,64 @@ def test_datajud_fora_do_ar_nao_trava_a_dani(monkeypatch):
     assert len(chamadas) == 2  # uma nova tentativa
     assert "erro" in asyncio.run(processos.consultar_datajud(n))
     assert len(chamadas) == 2  # pausa de 15 min: nem tenta de novo
+
+
+# ---------- cadastro de clientes (nomes fictícios: a lista real nunca entra no repositório)
+CADASTRO_FAKE = {
+    "pessoas_juridicas": ["Padaria Estrela Dourada Ltda", "Taubaté Ferragens Ltda", "Zorbex Engenharia Ltda",
+                          "Grupo Alfa (Restaurante Beira Rio / Bar do Porto)"],
+    "pessoas_fisicas": ["Joana Ribeiro de Albuquerque Prado", "Carlos Eduardo Menezes", "Carlos Eduardo Pires",
+                        "Tiago (Oficina do Tiago)"],
+}
+
+
+def _cad():
+    from app import clientes
+    return clientes.montar_cadastro(CADASTRO_FAKE["pessoas_juridicas"], CADASTRO_FAKE["pessoas_fisicas"])
+
+
+def test_reconhece_cliente_pelo_nome_sem_falso_positivo():
+    from app import clientes
+    cad = _cad()
+    r = lambda n: clientes.reconhecer(n, cad)
+    assert r("Joana Prado")["forca"] == "forte"                 # nome + último sobrenome
+    assert r("Dra. Joana Albuquerque Prado 🌸")["forca"] == "forte"
+    assert r("Joana Ribeiro")["forca"] == "fraca"               # sobrenome do meio: confirma na conversa
+    assert r("Carlos Eduardo")["forca"] == "fraca"              # dois clientes com esse nome
+    assert r("Joana") is None and r("Maria Prado") is None      # primeiro nome sozinho ou primeiro nome diferente
+    assert r("Padaria Estrela Dourada")["forca"] == "forte"
+    assert r("Estrela Dourada")["forca"] == "forte"
+    assert r("Silva Ferragens Taubaté")["forca"] == "fraca"     # só palavras genéricas/cidade em comum
+    assert r("Zorbex")["forca"] == "fraca"                      # uma palavra: pode ser sobrenome, confirma
+    assert r("Bar do Porto")["forca"] == "forte" and r("Oficina do Tiago")["forca"] == "forte"
+    assert all(r(c["principal"]) for c in cad if c["principal"] != "Tiago")
+
+
+def test_contato_do_cadastro_e_acolhido_e_parecido_gera_confirmacao(ambiente):
+    db, main, contatos, chamadas, _ = ambiente
+    from app import clientes
+    clientes.salvar(_cad())
+    contatos["k1"] = {"name": "Joana Prado", "data": {"number": "551281"}}
+    db.get_conversa("k1"); db.salvar_conversa("k1", fluxo="geral", origem="outro")
+    asyncio.run(main._atender("k1", [{"text": "oi"}]))
+    assert "CONTATO JÁ CONHECIDO" in _textos(chamadas[-1][1]) and db.get_conversa("k1")["status"] == "cliente"
+    contatos["k2"] = {"name": "Carlos Eduardo", "data": {"number": "551282"}}
+    db.get_conversa("k2"); db.salvar_conversa("k2", fluxo="geral", origem="outro")
+    asyncio.run(main._atender("k2", [{"text": "oi"}]))
+    texto = _textos(chamadas[-1][1])
+    assert "parece com o de cliente" in texto and "verificar_cliente" in texto
+    assert db.get_conversa("k2")["status"] == "triagem"
+
+
+def test_ferramenta_verificar_cliente(ambiente):
+    import json
+    db, main, *_ = ambiente
+    from app import agent, clientes
+    clientes.salvar(_cad())
+    ctx = agent.Contexto(contact_id="k3")
+    r = json.loads(asyncio.run(agent.executar_tool(ctx, "verificar_cliente", {"nome": "Joana Albuquerque Prado"})))
+    assert r["cliente"] is True and ctx.status_novo == "cliente"
+    assert db.get_lead("k3")["_perfil"] == "cliente"
+    r = json.loads(asyncio.run(agent.executar_tool(agent.Contexto(contact_id="k4"), "verificar_cliente",
+                                                   {"nome": "Fulano de Tal"})))
+    assert r["cliente"] is False and "pode estar incompleto" in r["instrucao"]
