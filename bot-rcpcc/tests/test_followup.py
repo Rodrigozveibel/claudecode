@@ -51,8 +51,8 @@ def test_segundo_atrasado_empurra_o_terceiro():
 
 
 def test_mensagens_com_e_sem_nome():
-    t, _ = followup.mensagem("triagem", 0, "Regiane Monteiro")
-    assert t.startswith("Oi, Regiane!")
+    t, _ = followup.mensagem("triagem", 0, "Fulana Teste")
+    assert t.startswith("Oi, Fulana!")
     t, _ = followup.mensagem("oferta", 4, "")
     assert t.startswith("Oi!")
     for status, lista in followup.MENSAGENS.items():

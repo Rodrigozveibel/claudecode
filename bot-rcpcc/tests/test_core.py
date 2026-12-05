@@ -116,7 +116,7 @@ def test_grupos_nunca_sao_atendidos():
     assert _eh_grupo({"contact": {"isGroup": True}})
     assert _eh_grupo({"idFromService": "120363025555555555@g.us"})
     assert _eh_grupo({"number": "5512999999999-1600000000"})
-    assert not _eh_grupo({"number": "5512997148528", "isGroup": False})
+    assert not _eh_grupo({"number": "5511900000001", "isGroup": False})
     assert not _eh_grupo({})
 
 
@@ -134,7 +134,7 @@ def test_grupo_pelo_formato_real_do_digisac():
 
 def test_contato_conhecido():
     from app.main import _contato_conhecido
-    assert _contato_conhecido({"internalName": "Eduardo - Filho da Monica"})
+    assert _contato_conhecido({"internalName": "Bruno - Filho da Sandra"})
     assert _contato_conhecido({"isMyContact": True})
     assert _contato_conhecido({"defaultUserId": "abc"})
     assert not _contato_conhecido({"name": "~€", "internalName": None, "isMyContact": False, "personId": None})

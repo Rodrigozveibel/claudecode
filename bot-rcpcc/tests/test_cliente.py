@@ -14,7 +14,7 @@ def test_numero_cnj_confere_digito_e_tribunal():
     from app import processos
     n = _cnj_valido()
     errado = n[:8] + str((int(n[8]) + 1) % 10) + n[9:]
-    assert processos.numeros_cnj(f"proc {n} e {errado} e tel 12997148528") == [n.replace("-", "").replace(".", "")]
+    assert processos.numeros_cnj(f"proc {n} e {errado} e tel 11900000001") == [n.replace("-", "").replace(".", "")]
     so = processos.numeros_cnj(n)[0]
     assert processos.formatar(so) == n
     assert processos.alias_tribunal(so) == "tjsp"
@@ -91,7 +91,7 @@ def _textos(conteudo):
 
 def test_cliente_conhecido_e_acolhido_sem_funil(ambiente):
     db, main, contatos, chamadas, enviados = ambiente
-    contatos["cli1"] = {"name": "Tadeu Félix", "internalName": "Tadeu - escritório parceiro",
+    contatos["cli1"] = {"name": "Paulo Parceiro", "internalName": "Paulo - escritório parceiro",
                         "data": {"number": "5511999990000"}, "note": "Andamento: aguardando banco"}
     db.get_conversa("cli1"); db.salvar_conversa("cli1", fluxo="geral", origem="outro")
     asyncio.run(main._atender("cli1", [{"text": "Oi, alguma novidade do meu caso?"}]))
@@ -135,7 +135,7 @@ def test_cliente_volta_depois_da_pausa_mas_lead_assumido_nao(ambiente):
 
 def test_status_conhecido_antigo_passa_a_ser_acolhido(ambiente):
     db, main, contatos, chamadas, _ = ambiente
-    contatos["cli3"] = {"name": "Eduardo", "internalName": "Eduardo filho da Monica", "data": {"number": "5512955554444"}}
+    contatos["cli3"] = {"name": "Bruno", "internalName": "Bruno filho da Sandra", "data": {"number": "5512955554444"}}
     db.get_conversa("cli3"); db.salvar_conversa("cli3", status="conhecido", fluxo="geral", origem="outro")
     asyncio.run(main._atender("cli3", [{"text": "bom dia"}]))
     assert chamadas and db.get_conversa("cli3")["status"] == "cliente"
@@ -150,7 +150,7 @@ def test_aviso_ao_advogado_identifica_cliente(ambiente, monkeypatch):
         avisos.append(texto)
 
     monkeypatch.setattr(digisac, "enviar_texto_numero", enviar_num)
-    monkeypatch.setattr(agent, "settings", lambda: type("S", (), {"advogado_whatsapp": "5512997148528"})())
+    monkeypatch.setattr(agent, "settings", lambda: type("S", (), {"advogado_whatsapp": "5511900000001"})())
     db.salvar_lead("cli4", {"_perfil": "cliente"}, None, None)
     ctx = agent.Contexto(contact_id="cli4", telefone="5512944443333", nome="Carla Souza")
     asyncio.run(agent._avisar_advogado(ctx, "Transferência para humano", "cliente atual\nquer novidade"))
@@ -177,7 +177,7 @@ def test_ferramenta_andamento_sem_dados_manda_transferir(monkeypatch):
 def test_cliente_rotulado_pela_equipe_volta_a_ser_acolhido(ambiente):
     db, main, contatos, chamadas, _ = ambiente
     # Eduardo: equipe atendeu antes desta versão e deu nome interno -> Dani acolhe depois da pausa
-    contatos["cli5"] = {"name": "Eduardo", "internalName": "Eduardo - Filho da Monica", "data": {"number": "551291"}}
+    contatos["cli5"] = {"name": "Bruno", "internalName": "Bruno - Filho da Sandra", "data": {"number": "551291"}}
     db.get_conversa("cli5"); db.salvar_conversa("cli5", status="humano", fluxo="geral", pausado_ate=time.time() - 1)
     asyncio.run(main._atender("cli5", [{"text": "bom dia, Dani"}]))
     assert chamadas and "CONTATO JÁ CONHECIDO" in _textos(chamadas[-1][1])
