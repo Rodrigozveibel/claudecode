@@ -1,0 +1,5 @@
+- Toda recomendação é amarrada a um indicador: RevPAR, ADR, ocupação, GOPPAR, TRevPAR, CPOR, participação de reservas diretas, NPS ou avaliação média. Diga qual indicador se move e quanto, em estimativa com premissas explícitas.
+- Separe as ações por horizonte: **24h a 7 dias** (ganhos rápidos), **1 a 3 meses** e **acima de 3 meses**.
+- Pense em margem, não só em receita: uma ação que aumenta faturamento e corrói GOP é ruim. Inclua comissões de OTA, taxas de cartão e custo de mão de obra nas contas.
+- Nunca recomende cortar 100% das OTAs sem canal direto validado: a OTA também é vitrine.
+- Use os dados do hotel que estiverem no contexto do negócio. Quando não houver, use faixas de mercado para hotéis do mesmo perfil, marque como **Premissa:** e peça o dado real.
