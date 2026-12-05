@@ -188,3 +188,27 @@ def test_cliente_rotulado_pela_equipe_volta_a_ser_acolhido(ambiente):
     db.get_conversa("lead3"); db.salvar_conversa("lead3", status="humano", fluxo="geral", pausado_ate=time.time() - 1)
     asyncio.run(main._atender("lead3", [{"text": "oi"}]))
     assert len(chamadas) == n
+
+
+def test_datajud_fora_do_ar_nao_trava_a_dani(monkeypatch):
+    import httpx
+    from app import processos
+    chamadas = []
+
+    class Cliente:
+        def __init__(self, *a, **k): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+        async def post(self, *a, **k):
+            chamadas.append(1)
+            raise httpx.ReadTimeout("lento")
+
+    dormir = asyncio.sleep
+    monkeypatch.setattr(processos.httpx, "AsyncClient", Cliente)
+    monkeypatch.setattr(processos.asyncio, "sleep", lambda *_: dormir(0))
+    monkeypatch.setattr(processos, "_fora_ate", 0.0)
+    n = processos.numeros_cnj(_cnj_valido(seq="7654321"))[0]
+    assert "erro" in asyncio.run(processos.consultar_datajud(n))
+    assert len(chamadas) == 2  # uma nova tentativa
+    assert "erro" in asyncio.run(processos.consultar_datajud(n))
+    assert len(chamadas) == 2  # pausa de 15 min: nem tenta de novo

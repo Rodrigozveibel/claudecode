@@ -101,22 +101,27 @@ def _resumir(hits: list[dict], n: str, alias: str) -> dict:
 
 _CACHE: dict[str, tuple[float, dict]] = {}
 CACHE_SEGUNDOS = 6 * 3600   # andamento não muda de minuto a minuto; poupa o DataJud, que vive sobrecarregado
+PAUSA_FALHA = 15 * 60       # depois de uma falha, a Dani não espera o DataJud por 15 minutos
+_fora_ate = 0.0
 
 
 async def consultar_datajud(n: str) -> dict:
     alias = alias_tribunal(n)
     if not alias:
         return {"numero": formatar(n), "erro": "tribunal fora da consulta automática"}
+    global _fora_ate
     guardado = _CACHE.get(n)
     if guardado and time.time() - guardado[0] < CACHE_SEGUNDOS:
         return guardado[1]
     s = settings()
     indisponivel = {"numero": formatar(n), "erro": "consulta ao tribunal indisponível agora"}
+    if time.time() < _fora_ate:
+        return indisponivel
     for tentativa in range(2):
         if tentativa:
             await asyncio.sleep(3)
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(25, connect=10)) as c:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(12, connect=6)) as c:
                 r = await c.post(DATAJUD_URL.format(alias=alias),
                                  headers={"Authorization": f"APIKey {s.datajud_api_key}",
                                           "Content-Type": "application/json"},
@@ -135,11 +140,16 @@ async def consultar_datajud(n: str) -> dict:
                {"numero": formatar(n), "erro": "não encontrado na base pública (pode ser sigiloso ou recente)"})
         _CACHE[n] = (time.time(), res)
         return res
+    _fora_ate = time.time() + PAUSA_FALHA
     return indisponivel
 
 
 async def andamento_do_contato(contato: dict) -> dict:
     obs = contato.get("note") or ""
     equipe = andamento_da_equipe(obs)
-    processos = [await consultar_datajud(n) for n in numeros_cnj(obs)[:5]]
+    nums = numeros_cnj(obs)[:5]
+    try:  # em paralelo e com teto: o cliente não pode ficar esperando o tribunal
+        processos = list(await asyncio.wait_for(asyncio.gather(*(consultar_datajud(n) for n in nums)), 30))
+    except asyncio.TimeoutError:
+        processos = [{"numero": formatar(n), "erro": "consulta ao tribunal indisponível agora"} for n in nums]
     return {"andamento_da_equipe": equipe, "processos": processos}
