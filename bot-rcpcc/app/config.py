@@ -70,6 +70,8 @@ class Settings(BaseSettings):
     # horas que a Dani espera, depois da última mensagem da equipe, para voltar a acolher um CLIENTE que escrever
     # de novo (lead novo continua fora de vez). Chamado aberto com atendente humano sempre cala a Dani.
     pausa_cliente_horas: int = 24
+    # quando um cliente pede notícia, a Dani oferece pedir à equipe o acesso ao Portal do Cliente do Astrea
+    oferecer_portal_cliente: bool = True
     # chave pública da API do DataJud (CNJ). O CNJ troca de tempos em tempos: a vigente fica na wiki do DataJud.
     datajud_api_key: str = "cDZHYzlZa0JadVREZDJCendQbXY6SkJlTzNjLV9TRENyQk1RdnFKZGRQdw=="
     digisac_departamento_cobranca_id: str = ""      # vazio = vai para o departamento de atendimento

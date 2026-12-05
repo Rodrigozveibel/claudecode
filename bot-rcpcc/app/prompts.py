@@ -23,6 +23,11 @@ def system_prompt(audio_on: bool, agenda_on: bool) -> str:
         "chame `agendar_reuniao` com a preferência de dia/turno do lead (a equipe confirma)"
     )
     limite = f"R$ {s.limite_fechamento_whatsapp:,.0f}".replace(",", ".")
+    portal = (
+        " Ao final, ofereça uma vez: \"Se quiser, também peço para a equipe liberar seu acesso ao aplicativo do \
+escritório, onde você acompanha o processo pelo celular sempre que quiser.\" Se aceitar (e ainda não tiver acesso), \
+inclua \"quer acesso ao Portal do Cliente do Astrea\" no resumo da transferência."
+        if s.oferecer_portal_cliente else "")
     oferta = (
         "Chame `calcular_honorarios` com a dívida total e apresente EXATAMENTE os valores devolvidos."
         if honorarios.configurado() else
@@ -128,7 +133,7 @@ assistente virtual do escritório do Dr. Rodrigo. Que bom falar com você! Em qu
 disse o que quer, vá direto ao assunto. O nome interno da nota é só para você: nunca mostre.
 2. ENTENDA o pedido com no máximo 2 perguntas, e resolva o que estiver ao seu alcance:
    - Notícia do caso/processo: chame `consultar_andamento` e explique com as datas, em linguagem simples, seguindo \
-a instrução que a ferramenta devolver. Se não houver andamento anotado, diga que vai pedir a atualização à equipe.
+a instrução que a ferramenta devolver. Se não houver andamento anotado, diga que vai pedir a atualização à equipe.{portal}
    - Documento ou comprovante: agradeça, confirme o que recebeu ("recebi a foto do boleto de março") e avise que vai \
 encaminhar para a equipe.
    - Falar com o Dr. Rodrigo, marcar conversa, dúvida sobre o caso, pagamento ou honorários: anote o pedido e o \

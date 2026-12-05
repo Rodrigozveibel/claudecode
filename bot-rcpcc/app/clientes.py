@@ -52,9 +52,28 @@ def tokens_empresa(nome: str) -> list[str]:
     return [p for p in t.split() if p not in _PARTICULAS]
 
 
-def montar_cadastro(pessoas_juridicas: list[str], pessoas_fisicas: list[str]) -> list[dict]:
+def chave_telefone(numero: str | None) -> str | None:
+    """DDD + 8 últimos dígitos (o 9 extra do celular e o 55 não importam). Sem DDD: só os 8 últimos."""
+    d = re.sub(r"\D", "", str(numero or ""))
+    if d.startswith("55") and len(d) >= 12:
+        d = d[2:]
+    d = d.lstrip("0")
+    if len(d) < 8:
+        return None
+    return (d[:2] + d[-8:]) if len(d) >= 10 else d[-8:]
+
+
+def _mesmo_telefone(a: str, b: str) -> bool:
+    return a == b or (min(len(a), len(b)) == 8 and a[-8:] == b[-8:])
+
+
+def montar_cadastro(pessoas_juridicas: list[str], pessoas_fisicas: list[str],
+                    fichas: list[dict] | None = None) -> list[dict]:
     """Transforma a lista do escritório em entradas pesquisáveis. Parênteses viram nomes alternativos:
-    'Grupo Alfa Ltda (Restaurante Beira Rio)' e 'Tiago (Oficina do Tiago / Bar do Porto)'."""
+    'Grupo Alfa Ltda (Restaurante Beira Rio)' e 'Tiago (Oficina do Tiago / Bar do Porto)'.
+    fichas (da planilha do Astrea): [{"nome", "tipo"?, "telefones": [...], "processos": [...]}]; juntam-se ao
+    cliente de mesmo nome ou viram um cliente novo."""
+    from .processos import numeros_cnj
     cadastro = []
     for tipo, nomes in (("pj", pessoas_juridicas), ("pf", pessoas_fisicas)):
         for bruto in nomes:
@@ -64,8 +83,40 @@ def montar_cadastro(pessoas_juridicas: list[str], pessoas_fisicas: list[str]) ->
             principal = re.sub(r"\(.*?\)", "", bruto).strip()
             apelidos = [a.strip() for grupo in re.findall(r"\((.*?)\)", bruto) for a in grupo.split("/") if a.strip()]
             cadastro.append({"nome": bruto, "tipo": tipo, "principal": principal,
-                             "apelidos_pj": apelidos if tipo == "pf" else [principal, *apelidos]})
+                             "apelidos_pj": apelidos if tipo == "pf" else [principal, *apelidos],
+                             "telefones": [], "processos": []})
+    por_nome = {" ".join(tokens_pessoa(c["principal"])): c for c in cadastro}
+    for f in fichas or []:
+        nome = (f.get("nome") or "").strip()
+        if not nome:
+            continue
+        c = por_nome.get(" ".join(tokens_pessoa(nome)))
+        if c is None:
+            tipo = f.get("tipo") or ("pj" if _SUFIXOS_PJ.search(_sem_acento(nome).lower()) else "pf")
+            c = {"nome": nome, "tipo": tipo, "principal": nome, "apelidos_pj": [nome] if tipo == "pj" else [],
+                 "telefones": [], "processos": []}
+            cadastro.append(c)
+            por_nome[" ".join(tokens_pessoa(nome))] = c
+        for tel in f.get("telefones") or []:
+            k = chave_telefone(tel)
+            if k and k not in c["telefones"]:
+                c["telefones"].append(k)
+        for proc in f.get("processos") or []:
+            for n in numeros_cnj(str(proc)):
+                if n not in c["processos"]:
+                    c["processos"].append(n)
     return cadastro
+
+
+def por_telefone(numero: str | None, cadastro: list[dict] | None = None) -> dict | None:
+    """Cliente cujo telefone (vindo do Astrea) é o deste WhatsApp. Só isso libera processos para a Dani."""
+    k = chave_telefone(numero)
+    if not k:
+        return None
+    for c in carregar() if cadastro is None else cadastro:
+        if any(_mesmo_telefone(k, t) for t in c.get("telefones") or []):
+            return c
+    return None
 
 
 def salvar(cadastro: list[dict]) -> None:

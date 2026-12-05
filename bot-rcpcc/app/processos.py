@@ -145,9 +145,15 @@ async def consultar_datajud(n: str) -> dict:
 
 
 async def andamento_do_contato(contato: dict) -> dict:
+    from .clientes import por_telefone
     obs = contato.get("note") or ""
     equipe = andamento_da_equipe(obs)
-    nums = numeros_cnj(obs)[:5]
+    nums = numeros_cnj(obs)
+    ficha = por_telefone((contato.get("data") or {}).get("number") or contato.get("number"))
+    for n in (ficha or {}).get("processos") or []:  # processos do Astrea: só quando o TELEFONE é do cliente
+        if n not in nums:
+            nums.append(n)
+    nums = nums[:5]
     try:  # em paralelo e com teto: o cliente não pode ficar esperando o tribunal
         processos = list(await asyncio.wait_for(asyncio.gather(*(consultar_datajud(n) for n in nums)), 30))
     except asyncio.TimeoutError:

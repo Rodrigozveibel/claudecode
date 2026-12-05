@@ -273,3 +273,57 @@ def test_ferramenta_verificar_cliente(ambiente):
     r = json.loads(asyncio.run(agent.executar_tool(agent.Contexto(contact_id="k4"), "verificar_cliente",
                                                    {"nome": "Fulano de Tal"})))
     assert r["cliente"] is False and "pode estar incompleto" in r["instrucao"]
+
+
+# ---------- planilha do Astrea: telefone e processos (fictícios)
+def test_chave_de_telefone_ignora_55_e_nono_digito():
+    from app.clientes import chave_telefone
+    assert chave_telefone("5512991234567") == chave_telefone("(12) 99123-4567") == chave_telefone("12 9123-4567")
+    assert chave_telefone("5512991234567") != chave_telefone("5511991234567")   # DDD diferente
+    assert chave_telefone("123") is None
+
+
+def test_cliente_reconhecido_pelo_telefone_e_processos_presos_ao_numero(ambiente, monkeypatch):
+    db, main, contatos, chamadas, _ = ambiente
+    from app import clientes, processos
+    proc = _cnj_valido(seq="2223334")
+    cad = clientes.montar_cadastro(["Zorbex Engenharia Ltda"], ["Joana Ribeiro de Albuquerque Prado"], [
+        {"nome": "Joana Ribeiro de Albuquerque Prado", "telefones": ["(12) 99123-4567"], "processos": [proc]},
+        {"nome": "Cliente Novo da Planilha", "telefones": ["11 98888-7777"], "processos": []},
+    ])
+    clientes.salvar(cad)
+    assert len(cad) == 3 and cad[1]["processos"] == processos.numeros_cnj(proc)
+    # WhatsApp com apelido, mas o número é o do Astrea: reconhecida
+    contatos["t1"] = {"name": "Jojo 🌻", "data": {"number": "5512991234567"}}
+    db.get_conversa("t1"); db.salvar_conversa("t1", fluxo="geral", origem="outro")
+    asyncio.run(main._atender("t1", [{"text": "oi"}]))
+    texto = _textos(chamadas[-1][1])
+    assert "telefone cadastrado no Astrea" in texto and "consultar_andamento" in texto
+    consultados = []
+
+    async def fake(n):
+        consultados.append(n)
+        return {"numero": processos.formatar(n), "ultimas_movimentacoes": []}
+
+    monkeypatch.setattr(processos, "consultar_datajud", fake)
+    asyncio.run(processos.andamento_do_contato(contatos["t1"]))
+    assert consultados == processos.numeros_cnj(proc)
+    # alguém que só DIZ o nome da cliente, de outro número, não recebe os processos dela
+    consultados.clear()
+    asyncio.run(processos.andamento_do_contato({"name": "Joana Prado", "data": {"number": "5521900000000"}}))
+    assert consultados == []
+
+
+def test_envio_so_de_fichas_mantem_nomes_do_servidor(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "f.db"))
+    monkeypatch.setenv("WEBHOOK_SECRET", "x")
+    from app import config, db
+    config.settings.cache_clear(); db._conn = None
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    assert c.post("/clientes?secret=x", json=CADASTRO_FAKE).json()["pessoas_fisicas"] == 4
+    r = c.post("/clientes?secret=x", json={"fichas": [{"nome": "Carlos Eduardo Pires", "telefones": ["12988887777"]}]})
+    assert r.json()["pessoas_fisicas"] == 4 and r.json()["com_telefone"] == 1
+    assert c.get("/clientes?secret=errado").status_code == 403
+    config.settings.cache_clear(); db._conn = None

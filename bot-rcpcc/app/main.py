@@ -135,15 +135,28 @@ async def debug_contato(secret: str = "", contact_id: str = ""):
 
 @app.post("/clientes")
 async def cadastrar_clientes(request: Request, secret: str = ""):
-    """Recebe o cadastro de clientes {"pessoas_juridicas": [...], "pessoas_fisicas": [...]} e SUBSTITUI o atual.
+    """Recebe o cadastro {"pessoas_juridicas": [...], "pessoas_fisicas": [...], "fichas": [...]} e SUBSTITUI o
+    atual. Só "fichas" (telefones e processos da planilha do Astrea): mantém os nomes já cadastrados e junta.
     Fica só no banco de dados do servidor (nunca no GitHub)."""
     if secret != settings().webhook_secret:
         raise HTTPException(403)
     d = await request.json()
-    cad = clientes.montar_cadastro(d.get("pessoas_juridicas") or [], d.get("pessoas_fisicas") or [])
+    pj, pf = d.get("pessoas_juridicas"), d.get("pessoas_fisicas")
+    if pj is None and pf is None:  # só fichas (planilha do Astrea): completa os nomes que já estão no servidor
+        atual = clientes.carregar()
+        pj = [c["nome"] for c in atual if c["tipo"] == "pj"]
+        pf = [c["nome"] for c in atual if c["tipo"] == "pf"]
+    cad = clientes.montar_cadastro(pj or [], pf or [], d.get("fichas") or [])
     clientes.salvar(cad)
-    return {"ok": True, "pessoas_juridicas": sum(c["tipo"] == "pj" for c in cad),
-            "pessoas_fisicas": sum(c["tipo"] == "pf" for c in cad)}
+    return {"ok": True, **_contagem(cad)}
+
+
+def _contagem(cad: list[dict]) -> dict:
+    return {"pessoas_juridicas": sum(c["tipo"] == "pj" for c in cad),
+            "pessoas_fisicas": sum(c["tipo"] == "pf" for c in cad),
+            "com_telefone": sum(bool(c.get("telefones")) for c in cad),
+            "com_processo": sum(bool(c.get("processos")) for c in cad),
+            "processos": sum(len(c.get("processos") or []) for c in cad)}
 
 
 @app.get("/clientes")
@@ -152,7 +165,7 @@ async def contar_clientes(secret: str = "", nome: str = ""):
     if secret != settings().webhook_secret:
         raise HTTPException(403)
     cad = clientes.carregar()
-    r = {"pessoas_juridicas": sum(c["tipo"] == "pj" for c in cad), "pessoas_fisicas": sum(c["tipo"] == "pf" for c in cad)}
+    r = _contagem(cad)
     if nome:
         r["teste"] = clientes.reconhecer(nome, cad)
     return r
@@ -430,14 +443,18 @@ def _nota_cliente(c: dict, sinais: list[str]) -> str:
         partes.append(f"Nome interno no escritório: {c['internalName']} (uso interno: serve para você entender quem "
                       "é; NUNCA mostre ao contato; cumprimente só pelo primeiro nome).")
     obs = c.get("note") or ""
-    if processos.andamento_da_equipe(obs) or processos.numeros_cnj(obs):
+    ficha = clientes.por_telefone((c.get("data") or {}).get("number") or c.get("number"))
+    if processos.andamento_da_equipe(obs) or processos.numeros_cnj(obs) or (ficha and ficha.get("processos")):
         partes.append("Há andamento anotado pela equipe: se a pessoa pedir notícia do caso, use "
                       "`consultar_andamento`.")
     return " ".join(partes) + "]"
 
 
 def _na_lista_de_clientes(c: dict) -> dict | None:
-    """Confere o nome do WhatsApp e o nome interno do Digisac no cadastro de clientes (o mais forte vence)."""
+    """Confere o telefone (planilha do Astrea) e depois o nome do WhatsApp e o nome interno no cadastro."""
+    ficha = clientes.por_telefone((c.get("data") or {}).get("number") or c.get("number"))
+    if ficha:
+        return {"forca": "forte", "clientes": [ficha["nome"]], "por": "telefone"}
     achados = [r for r in (clientes.reconhecer(c.get("internalName")), clientes.reconhecer(c.get("name"))) if r]
     return next((r for r in achados if r["forca"] == "forte"), achados[0] if achados else None)
 
@@ -464,7 +481,9 @@ def _contato_conhecido(c: dict) -> list[str]:
     if (c.get("note") or "").strip():
         sinais.append("tem observação da equipe no Digisac")
     lista = _na_lista_de_clientes(c)
-    if lista and lista["forca"] == "forte":
+    if lista and lista.get("por") == "telefone":
+        sinais.append(f"telefone cadastrado no Astrea para o cliente '{lista['clientes'][0]}'")
+    elif lista and lista["forca"] == "forte":
         sinais.append(f"nome bate com o cliente '{lista['clientes'][0]}' do cadastro do escritório")
     return sinais
 
