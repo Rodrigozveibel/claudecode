@@ -15,6 +15,7 @@ from typing import Any, Literal
 import anthropic
 
 from . import agentes, config
+from .anexos import Anexo, conteudo, descrever
 from .custos import Consumo
 
 Status = Literal["ok", "recusado", "truncado", "pausado", "erro"]
@@ -47,11 +48,14 @@ def montar_mensagem(
     instrucao: str,
     anteriores: list[Resultado],
     hoje: date | None = None,
+    anexos: list[Anexo] | None = None,
 ) -> str:
     """Conteúdo volátil vai na mensagem do usuário, nunca no system prompt."""
     hoje = hoje or date.today()
-    partes = [
-        f"Data de hoje: {hoje.isoformat()}",
+    partes = [f"Data de hoje: {hoje.isoformat()}"]
+    if anexos:
+        partes.append(f"Anexos enviados com a demanda (acima): {descrever(anexos)}")
+    partes += [
         f"<demanda_original>\n{demanda.strip()}\n</demanda_original>",
         f"<sua_tarefa>\n{instrucao.strip()}\n</sua_tarefa>",
     ]
@@ -102,6 +106,7 @@ async def executar(
     instrucao: str,
     anteriores: list[Resultado] | None = None,
     hoje: date | None = None,
+    anexos: list[Anexo] | None = None,
 ) -> Resultado:
     agente = agentes.AGENTES[agente_id]
     inicio = time.monotonic()
@@ -117,7 +122,7 @@ async def executar(
         }
     ]
     messages: list[dict[str, Any]] = [
-        {"role": "user", "content": montar_mensagem(demanda, instrucao, anteriores or [], hoje)}
+        {"role": "user", "content": conteudo(montar_mensagem(demanda, instrucao, anteriores or [], hoje, anexos), anexos)}
     ]
     ferramentas = agente.ferramentas()
     container_id: str | None = None

@@ -7,6 +7,7 @@ O roteador passa a enxergá-lo automaticamente.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from functools import cache
 from typing import Any, Literal
@@ -272,6 +273,11 @@ def contexto_negocio(frente: Frente) -> str:
     for caminho in (config.PASTA_CONTEXTO / nome, config.PASTA_CONTEXTO / "privado" / nome):
         if caminho.exists():
             partes.append(caminho.read_text(encoding="utf-8").strip())
+    # Em servidor (Render, Railway) a pasta privado/ não existe: o mesmo
+    # conteúdo pode vir de uma variável de ambiente secreta.
+    variavel = os.getenv(f"ORQ_CONTEXTO_PRIVADO_{'HOTEL' if frente == 'hotel' else 'ESCRITORIO'}")
+    if variavel:
+        partes.append(variavel.strip())
     return "\n\n".join(partes) or "(contexto do negócio não preenchido)"
 
 

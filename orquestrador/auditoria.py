@@ -28,6 +28,7 @@ def registrar(execucao: Execucao) -> dict[str, Path]:
         "segundos": execucao.segundos,
         "demanda": execucao.demanda if config.LOGAR_DEMANDA else "[omitida]",
         "roteamento": execucao.roteamento.model_dump(),
+        "anexos": execucao.anexos,
         "avisos": execucao.avisos,
         "resultados": [
             {

@@ -20,6 +20,10 @@ demanda ─► Roteador ─► plano (quem · etapa · instrução · prioridade
           saidas/*.md  +  logs/execucoes.jsonl
 ```
 
+## WhatsApp
+
+Mande a demanda (texto, PDF ou foto) para um número de WhatsApp e receba a resposta ali mesmo, com o documento completo em Word. Usa a API oficial da Meta, só atende números autorizados e confere a assinatura de cada mensagem. **Passo a passo de configuração: [WHATSAPP.md](WHATSAPP.md).**
+
 ## Especialistas
 
 | Frente | id | Papel |
@@ -63,19 +67,25 @@ python -m orquestrador --agente jur_operacao "texto"  # pula o roteador
 python -m orquestrador --listar                       # lista os especialistas
 ```
 
-API HTTP, para ligar a WhatsApp, e-mail, formulário do site, n8n, Make ou Zapier:
+Servidor HTTP (webhook do WhatsApp e endpoint para e-mail, site, n8n, Make ou Zapier):
 
 ```bash
-ORQ_TOKEN=um-segredo-longo uvicorn orquestrador.api:app --port 8000
+ORQ_TOKEN=um-segredo-longo uvicorn orquestrador.api:app --port 8000 --workers 1
 ```
 
-`POST /demandas` com `{"texto": "...", "agente": null, "so_rotear": false}` e o cabeçalho `Authorization: Bearer <ORQ_TOKEN>`.
+- `POST /whatsapp/webhook` e `GET /whatsapp/webhook`: integração com o WhatsApp (ver [WHATSAPP.md](WHATSAPP.md)).
+- `POST /demandas` com `{"texto": "...", "agente": null, "so_rotear": false}` e o cabeçalho `Authorization: Bearer <ORQ_TOKEN>`.
+- `GET /`: verificação de saúde.
+
+O `Dockerfile` publica o servidor em Render, Railway ou qualquer plataforma que rode containers. Use um único worker: o agrupamento de mensagens do WhatsApp fica em memória.
+
+PDF, imagem e texto podem acompanhar a demanda (`processar(..., anexos=[Anexo(...)])`): vão para o roteador e para cada especialista.
 
 ## Personalizar
 
 - **Contexto do negócio:** `contexto/hotel.md` e `contexto/escritorio.md` (versionados, sem dados sensíveis) mais `contexto/privado/*.md` (fora do git: números reais, honorários, assinatura). Quanto mais dado real, menos premissa genérica nas respostas.
 - **Novo especialista:** uma entrada em `AGENTES` (`orquestrador/agentes.py`) e um arquivo `orquestrador/agentes/<id>.md`. O roteador passa a enxergá-lo automaticamente.
-- **Variáveis:** `ORQ_MODELO`, `ORQ_MAX_TAREFAS` (padrão 4), `ORQ_LOGAR_DEMANDA=0` (não grava o texto da demanda no log), `ORQ_CONTEXTO`, `ORQ_LOGS`, `ORQ_SAIDAS`.
+- **Variáveis:** `ORQ_MODELO`, `ORQ_MAX_TAREFAS` (padrão 4), `ORQ_LOGAR_DEMANDA=0` (não grava o texto da demanda no log), `ORQ_CONTEXTO`, `ORQ_LOGS`, `ORQ_SAIDAS`, `ORQ_CONTEXTO_PRIVADO_HOTEL` e `ORQ_CONTEXTO_PRIVADO_ESCRITORIO` (contexto privado por variável de ambiente, para servidores) e as `WHATSAPP_*` descritas em [WHATSAPP.md](WHATSAPP.md).
 
 ## Decisões de projeto
 
@@ -100,13 +110,13 @@ pip install -e ".[dev]"
 pytest
 ```
 
-Os testes não chamam a API. Um cliente falso cobre o fluxo inteiro (duas etapas, consolidação, pausa da busca na web, recusa, fallback, truncamento, auditoria). Um teste no nível HTTP confirma que o SDK real monta as requisições no formato esperado.
+Os testes não chamam nenhuma API externa. Um cliente falso cobre o fluxo inteiro (duas etapas, consolidação, pausa da busca na web, recusa, fallback, truncamento, anexos, auditoria) e o canal do WhatsApp (assinatura, números autorizados, mensagens duplicadas, agrupamento de PDF + texto, comandos, divisão de respostas longas, geração do .docx). Testes no nível HTTP confirmam o formato das requisições ao Claude e à API do WhatsApp.
 
 ## Próximos passos
 
-1. **Entrada por WhatsApp** (Meta Cloud API, Z-API ou Twilio) chamando `POST /demandas`.
-2. **Prazos direto na agenda:** ações P1/P2 do plano viram eventos no Google Agenda ou tarefas no Astrea.
-3. **Rascunhos de e-mail** de respostas a clientes e hóspedes no Gmail, para aprovação.
+1. **Prazos direto na agenda:** ações P1/P2 do plano viram eventos no Google Agenda ou tarefas no Astrea.
+2. **Áudio no WhatsApp:** transcrever mensagens de voz antes de rotear.
+3. **Histórico persistente:** gravar execuções num banco, já que os registros do servidor são temporários.
 4. **Memória por cliente e por caso**, para o especialista não recomeçar do zero.
 5. **Conjunto de avaliação** com 20 a 30 demandas reais, para medir a qualidade a cada mudança de prompt.
 

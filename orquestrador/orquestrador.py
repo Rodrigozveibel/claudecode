@@ -11,6 +11,7 @@ from datetime import date, datetime
 from typing import Any
 
 from . import auditoria
+from .anexos import Anexo, descrever, validar
 from .consolidador import consolidar
 from .custos import Consumo
 from .especialista import Fonte, Resultado, executar
@@ -31,6 +32,7 @@ class Execucao:
     consumo_consolidador: Consumo = field(default_factory=Consumo)
     segundos: float = 0.0
     arquivos: dict[str, str] = field(default_factory=dict)
+    anexos: list[str] = field(default_factory=list)
 
     def consumo_total(self) -> Consumo:
         total = self.consumo_roteador + self.consumo_consolidador
@@ -57,6 +59,8 @@ class Execucao:
             f"**Frente:** {rt.frente} · **Prioridade:** {rt.prioridade} · "
             f"**Especialistas:** {especialistas} · **ID:** `{self.id}`",
         ]
+        if self.anexos:
+            linhas += ["", f"**Anexos recebidos:** {', '.join(self.anexos)}"]
         if rt.exige_revisao_humana:
             linhas += ["", "> ⚠️ **Revisão humana obrigatória** antes de qualquer uso externo (protocolo, envio ao cliente, publicação)."]
         for aviso in self.avisos:
@@ -106,14 +110,20 @@ class Execucao:
 
 
 async def _executar_etapa(
-    client: Any, roteamento: Roteamento, etapa: int, demanda: str, anteriores: list[Resultado], hoje: date | None
+    client: Any,
+    roteamento: Roteamento,
+    etapa: int,
+    demanda: str,
+    anteriores: list[Resultado],
+    hoje: date | None,
+    anexos: list[Anexo] | None,
 ) -> list[Resultado]:
     tarefas = [t for t in roteamento.tarefas if t.etapa == etapa]
     if not tarefas:
         return []
     return list(
         await asyncio.gather(
-            *(executar(client, t.agente, etapa, demanda, t.instrucao, anteriores, hoje) for t in tarefas)
+            *(executar(client, t.agente, etapa, demanda, t.instrucao, anteriores, hoje, anexos) for t in tarefas)
         )
     )
 
@@ -125,9 +135,12 @@ async def processar(
     so_rotear: bool = False,
     hoje: date | None = None,
     registrar: bool = True,
+    anexos: list[Anexo] | None = None,
 ) -> Execucao:
     if not demanda or not demanda.strip():
         raise ValueError("Demanda vazia.")
+    anexos = anexos or []
+    validar(anexos)
     if client is None:
         import anthropic
 
@@ -140,7 +153,7 @@ async def processar(
     if agente:
         roteamento, consumo_rot, avisos = roteamento_forcado(agente, demanda), Consumo(), []
     else:
-        roteamento, consumo_rot, avisos = await rotear(client, demanda, hoje)
+        roteamento, consumo_rot, avisos = await rotear(client, demanda, hoje, anexos)
 
     ex = Execucao(
         id=execucao_id,
@@ -149,6 +162,7 @@ async def processar(
         roteamento=roteamento,
         avisos=avisos,
         consumo_roteador=consumo_rot,
+        anexos=[descrever([a]) for a in anexos],
     )
 
     if so_rotear:
@@ -162,8 +176,8 @@ async def processar(
             f"**Justificativa do roteador:** {roteamento.justificativa}"
         )
     else:
-        etapa1 = await _executar_etapa(client, roteamento, 1, demanda, [], hoje)
-        etapa2 = await _executar_etapa(client, roteamento, 2, demanda, etapa1, hoje)
+        etapa1 = await _executar_etapa(client, roteamento, 1, demanda, [], hoje, anexos)
+        etapa2 = await _executar_etapa(client, roteamento, 2, demanda, etapa1, hoje, anexos)
         ex.resultados = etapa1 + etapa2
 
         for r in ex.resultados:
