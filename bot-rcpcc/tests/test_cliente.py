@@ -155,3 +155,20 @@ def test_aviso_ao_advogado_identifica_cliente(ambiente, monkeypatch):
     ctx = agent.Contexto(contact_id="cli4", telefone="5512944443333", nome="Carla Souza")
     asyncio.run(agent._avisar_advogado(ctx, "Transferência para humano", "cliente atual\nquer novidade"))
     assert "Cliente/parceiro: Carla Souza" in avisos[0] and "Score" not in avisos[0]
+
+
+def test_ferramenta_andamento_sem_dados_manda_transferir(monkeypatch):
+    import json
+    from app import agent, digisac, processos
+
+    async def contato(cid):
+        return {"note": "Cliente antigo. Processo " + _cnj_valido()}
+
+    async def fora(n):
+        return {"numero": processos.formatar(n), "erro": "consulta ao tribunal indisponível agora"}
+
+    monkeypatch.setattr(digisac, "get_contato", contato)
+    monkeypatch.setattr(processos, "consultar_datajud", fora)
+    r = json.loads(asyncio.run(agent.executar_tool(agent.Contexto(contact_id="z"), "consultar_andamento", {})))
+    assert r["encontrado"] is False and "transferir_humano" in r["instrucao"]
+    assert "Cliente antigo" not in json.dumps(r, ensure_ascii=False)  # anotação interna nunca vaza

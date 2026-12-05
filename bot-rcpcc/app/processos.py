@@ -12,8 +12,10 @@ A Dani nunca consulta um número que o próprio contato digita: só os que a equ
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+import time
 from datetime import datetime
 
 import httpx
@@ -97,27 +99,43 @@ def _resumir(hits: list[dict], n: str, alias: str) -> dict:
     }
 
 
+_CACHE: dict[str, tuple[float, dict]] = {}
+CACHE_SEGUNDOS = 6 * 3600   # andamento não muda de minuto a minuto; poupa o DataJud, que vive sobrecarregado
+
+
 async def consultar_datajud(n: str) -> dict:
     alias = alias_tribunal(n)
     if not alias:
         return {"numero": formatar(n), "erro": "tribunal fora da consulta automática"}
+    guardado = _CACHE.get(n)
+    if guardado and time.time() - guardado[0] < CACHE_SEGUNDOS:
+        return guardado[1]
     s = settings()
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(40, connect=15)) as c:
-            r = await c.post(DATAJUD_URL.format(alias=alias),
-                             headers={"Authorization": f"APIKey {s.datajud_api_key}",
-                                      "Content-Type": "application/json"},
-                             json={"query": {"match": {"numeroProcesso": n}}, "size": 5})
-    except httpx.HTTPError as e:
-        log.warning("DataJud fora do ar (%s): %s %s", formatar(n), type(e).__name__, e)
-        return {"numero": formatar(n), "erro": "consulta ao tribunal indisponível agora"}
-    if r.status_code != 200:
-        log.warning("DataJud respondeu %s para %s: %s", r.status_code, formatar(n), r.text[:200])
-        return {"numero": formatar(n), "erro": "consulta ao tribunal indisponível agora"}
-    hits = (r.json().get("hits") or {}).get("hits") or []
-    if not hits:
-        return {"numero": formatar(n), "erro": "não encontrado na base pública (pode ser sigiloso ou recente)"}
-    return _resumir(hits, n, alias)
+    indisponivel = {"numero": formatar(n), "erro": "consulta ao tribunal indisponível agora"}
+    for tentativa in range(2):
+        if tentativa:
+            await asyncio.sleep(3)
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(25, connect=10)) as c:
+                r = await c.post(DATAJUD_URL.format(alias=alias),
+                                 headers={"Authorization": f"APIKey {s.datajud_api_key}",
+                                          "Content-Type": "application/json"},
+                                 json={"query": {"match": {"numeroProcesso": n}}, "size": 5})
+        except httpx.HTTPError as e:
+            log.warning("DataJud fora do ar (%s): %s %s", formatar(n), type(e).__name__, e)
+            continue
+        if r.status_code in (429, 502, 503, 504):  # CNJ sobrecarregado: tenta mais uma vez
+            log.warning("DataJud ocupado (%s) para %s", r.status_code, formatar(n))
+            continue
+        if r.status_code != 200:
+            log.warning("DataJud respondeu %s para %s: %s", r.status_code, formatar(n), r.text[:200])
+            return indisponivel
+        hits = (r.json().get("hits") or {}).get("hits") or []
+        res = (_resumir(hits, n, alias) if hits else
+               {"numero": formatar(n), "erro": "não encontrado na base pública (pode ser sigiloso ou recente)"})
+        _CACHE[n] = (time.time(), res)
+        return res
+    return indisponivel
 
 
 async def andamento_do_contato(contato: dict) -> dict:

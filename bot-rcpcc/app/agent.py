@@ -390,16 +390,17 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
 
         if nome == "consultar_andamento":
             dados = await processos.andamento_do_contato(await digisac.get_contato(ctx.contact_id))
-            if not dados["andamento_da_equipe"] and not dados["processos"]:
-                return json.dumps({"encontrado": False, "instrucao": "A equipe não deixou andamento anotado para "
-                                   "este contato. Diga que vai pedir a atualização à equipe responsável e chame "
+            if not dados["andamento_da_equipe"] and all("erro" in x for x in dados["processos"]):
+                return json.dumps({"encontrado": False, "instrucao": "Não há andamento disponível agora (nada "
+                                   "anotado pela equipe ou o tribunal não respondeu). Diga que vai pedir a atualização à equipe responsável e chame "
                                    "`transferir_humano` com o pedido."}, ensure_ascii=False)
             return json.dumps({"encontrado": True, **dados, "instrucao": (
                 "Explique em linguagem simples, com as datas. Notas da equipe: repasse com suas palavras. "
                 "Movimentações do tribunal: diga que é o registro público do processo e traduza o termo técnico "
                 "(ex.: 'conclusos' = o processo está com o juiz para analisar). Se houver decisão, sentença, "
                 "acórdão, liminar, audiência, intimação ou prazo: informe o fato e a data SEM interpretar se é bom "
-                "ou ruim, diga que o Dr. Rodrigo vai explicar e chame `transferir_humano`. Nunca invente "
+                "ou ruim, diga que o Dr. Rodrigo vai explicar e chame `transferir_humano`. Processo com 'erro': "
+                "diga que a consulta ao tribunal não respondeu agora e que a equipe confirma. Nunca invente "
                 "andamento e nunca preveja prazo ou resultado.")}, ensure_ascii=False)
 
         if nome == "transferir_humano":
