@@ -14,6 +14,10 @@ def configurado() -> bool:
     return settings().honorarios_fixo > 0
 
 
+def abaixo_do_minimo(valor_divida: float | None) -> bool:
+    return bool(valor_divida) and valor_divida < settings().valor_minimo_caso
+
+
 def vai_para_reuniao(valor_divida: float | None) -> bool:
     return bool(valor_divida) and valor_divida > settings().limite_fechamento_whatsapp
 

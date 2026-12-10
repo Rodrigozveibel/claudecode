@@ -7,6 +7,7 @@ confirme no painel (Configurações > API) e rode `python -m app.diagnostico`.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 
@@ -81,35 +82,84 @@ async def enviar_audio(contact_id: str, audio_mp3: bytes, service_id: str | None
     return await enviar_arquivo(contact_id, audio_mp3, "audio/mpeg", "audio.mp3", service_id)
 
 
-async def baixar_arquivo(msg: dict) -> tuple[bytes, str] | None:
-    """Baixa o anexo de uma mensagem (áudio, imagem, PDF). Retorna (bytes, mimetype)."""
+_CHAVES_URL = ("url", "publicUrl", "downloadUrl", "link", "fileUrl", "src")
+_CHAVES_MIME = ("mimetype", "mimeType", "mime", "contentType", "type")
+
+
+def _url_arquivo(obj, profundidade: int = 0) -> tuple[str | None, str | None]:
+    """Procura a URL do anexo em qualquer nível do JSON (o formato varia entre versões do Digisac)."""
+    if profundidade > 5 or obj is None:
+        return None, None
+    if isinstance(obj, list):
+        for item in obj:
+            url, mime = _url_arquivo(item, profundidade + 1)
+            if url:
+                return url, mime
+        return None, None
+    if not isinstance(obj, dict):
+        return None, None
+    for k in _CHAVES_URL:
+        v = obj.get(k)
+        if isinstance(v, str) and v.startswith("http"):
+            mime = next((obj[m] for m in _CHAVES_MIME if isinstance(obj.get(m), str) and "/" in obj[m]), None)
+            return v, mime
+    for k in ("file", "files", "data", "media", "attachment", "attachments"):
+        if k in obj:
+            url, mime = _url_arquivo(obj[k], profundidade + 1)
+            if url:
+                return url, mime
+    return None, None
+
+
+def _mime_pelos_bytes(dados: bytes, nome: str = "") -> str | None:
+    if dados[:4] == b"%PDF":
+        return "application/pdf"
+    if dados[:4] == b"OggS":
+        return "audio/ogg"
+    if dados[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if dados[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if dados[:4] == b"RIFF" and dados[8:12] == b"WEBP":
+        return "image/webp"
+    if dados[:3] == b"ID3" or dados[:2] == b"\xff\xfb":
+        return "audio/mpeg"
+    if dados[4:8] == b"ftyp":
+        return "audio/mp4" if b"M4A" in dados[8:12] else "video/mp4"
+    return None
+
+
+async def baixar_arquivo(msg: dict, tentativas: int = 6) -> tuple[bytes, str] | None:
+    """Baixa o anexo (áudio, imagem, PDF). O Digisac costuma avisar a mensagem ANTES de terminar de baixar o
+    arquivo, então tenta de novo por até ~40s antes de desistir. Retorna (bytes, mimetype)."""
     url, mime = _url_arquivo(msg)
-    if not url:
+    espera = 2.0
+    for tentativa in range(tentativas):
+        if url:
+            break
         async with _client() as c:
             r = await c.get(f"/messages/{msg['id']}", params={"include": "file"})
         if r.status_code == 200:
             url, mime = _url_arquivo(r.json())
+        if not url:
+            log.info("Anexo de %s ainda não disponível (tentativa %s); chaves: %s", msg.get("id"), tentativa + 1,
+                     sorted(r.json().keys()) if r.status_code == 200 and isinstance(r.json(), dict) else r.status_code)
+            await asyncio.sleep(espera)
+            espera = min(espera * 1.6, 10)
     if not url:
-        log.warning("Mensagem %s sem URL de arquivo", msg.get("id"))
+        log.warning("Mensagem %s sem URL de arquivo após %s tentativas", msg.get("id"), tentativas)
         return None
     async with httpx.AsyncClient(timeout=60, follow_redirects=True) as c:
         r = await c.get(url)
-    if r.status_code != 200:
+        if r.status_code in (401, 403):  # arquivo protegido: tenta com o token da API
+            r = await c.get(url, headers={"Authorization": f"Bearer {settings().digisac_token}"})
+    if r.status_code != 200 or not r.content:
+        log.warning("Falha ao baixar anexo de %s: HTTP %s", msg.get("id"), r.status_code)
         return None
-    return r.content, mime or r.headers.get("content-type", "application/octet-stream")
-
-
-def _url_arquivo(msg: dict) -> tuple[str | None, str | None]:
-    f = msg.get("file") or {}
-    if isinstance(f, dict) and f.get("url"):
-        return f["url"], f.get("mimetype")
-    files = msg.get("files") or []
-    if isinstance(files, dict):
-        files = list(files.values())
-    for item in files:
-        if isinstance(item, dict) and item.get("url"):
-            return item["url"], item.get("mimetype")
-    return None, None
+    mime = (mime or r.headers.get("content-type") or "").split(";")[0]
+    if not mime or mime in ("application/octet-stream", "binary/octet-stream"):
+        mime = _mime_pelos_bytes(r.content) or mime or "application/octet-stream"
+    return r.content, mime
 
 
 async def transferir_ticket(contact_id: str, comentario: str, departamento_id: str | None = None) -> None:

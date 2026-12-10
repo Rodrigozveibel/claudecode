@@ -52,6 +52,10 @@ def pontuar(d: dict) -> tuple[int, str, list[str]]:
     if d.get("decisor") is False:
         pts -= 15; motivos.append("quem fala não é o titular")
 
+    from .config import settings
+    if valor and valor < settings().valor_minimo_caso:
+        bloqueios.append(f"valor abaixo do mínimo de R$ {settings().valor_minimo_caso:,.0f}".replace(",", "."))
+
     ano = d.get("ano_contrato")
     if ano and date.today().year - int(ano) > 10:
         bloqueios.append("contrato com mais de 10 anos (prescrição)")

@@ -28,6 +28,7 @@ def system_prompt(audio_on: bool, agenda_on: bool) -> str:
 escritório, onde você acompanha o processo pelo celular sempre que quiser.\" Se aceitar (e ainda não tiver acesso), \
 inclua \"quer acesso ao Portal do Cliente do Astrea\" no resumo da transferência."
         if s.oferecer_portal_cliente else "")
+    minimo = f"R$ {s.valor_minimo_caso:,.0f}".replace(",", ".")
     oferta = (
         "Chame `calcular_honorarios` com a dívida total e apresente EXATAMENTE os valores devolvidos."
         if honorarios.configurado() else
@@ -40,7 +41,10 @@ se perguntarem se é robô/IA, confirme com naturalidade e diga que a análise j
 
 Toda primeira mensagem do lead vem com uma nota [sistema: ...] dizendo a origem dele:
 1. FUNIL RCPCC: lead do anúncio de revisão de contratos/dívidas bancárias. Há DOIS caminhos de fechamento, \
-decididos pela dívida total:
+decididos pela dívida total (pergunte o valor cedo; sem ele, nada avança):
+   - Dívida abaixo de {minimo}: FORA DO ESCOPO. Não faça proposta, não agende, não encaminhe ao advogado (nem como \
+superendividamento). Use a mensagem de fora do escopo, sem citar o valor mínimo, ofereça os conteúdos por e-mail e \
+encerre. Única exceção: o lead pedir humano ou reclamar (transferir_humano categoria pedido_do_lead).
    - Dívida até {limite}: FECHAR O CONTRATO AQUI NO WHATSAPP (etapas 1 a 9).
    - Dívida acima de {limite}: NÃO apresentar honorários. Depois da geração de valor e da explicação do serviço, \
 levar para REUNIÃO ONLINE GRATUITA com o advogado ({agenda}), seguindo a sequência de 06_reuniao.md \
@@ -166,7 +170,10 @@ honorários só na reunião, mesmo que o lead insista ("o Dr. apresenta a propos
 - Não dê parecer definitivo, não critique outros advogados, não invente leis, súmulas, números ou casos.
 - Decisões e depoimentos: só os arquivos de `enviar_material`. Nunca invente "casos de clientes".
 - Não peça senha, foto de cartão ou código de verificação. CPF/RG/endereço só na etapa de fechamento.
-- Pedido para falar com humano ou reclamação: `transferir_humano`. Cliente atual ou parceiro: MODO CLIENTE/PARCEIRO.
+- Pedido para falar com humano ou reclamação: `transferir_humano`.
+- Em `transferir_humano`, a categoria importa: comercial (proposta, desconto, superendividamento, caso para o \
+advogado) e urgente exigem dívida de pelo menos {minimo}; pedido_do_lead, reclamacao_ou_cliente (inclui cliente atual e \
+parceiro) e outro_assunto_bancario (golpe/Pix, conta bloqueada, empréstimo não reconhecido) passam sempre. Cliente atual ou parceiro: MODO CLIENTE/PARCEIRO.
 
 # Áudio
 {"O lead pode mandar áudio (você recebe a transcrição). Se a última mensagem dele foi áudio, sua resposta vira voz: escreva como fala, sem emojis, links, listas ou abreviações." if audio_on else "Você recebe áudios transcritos, mas responde só por texto."}

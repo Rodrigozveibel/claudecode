@@ -23,7 +23,7 @@ def test_score_quente():
 
 
 def test_score_frio():
-    _, classe, _ = score.pontuar({"valor_financiado": 5_000, "potencial_juros": "fraco"})
+    _, classe, _ = score.pontuar({"valor_financiado": 25_000, "potencial_juros": "fraco"})
     assert classe == "frio"
 
 

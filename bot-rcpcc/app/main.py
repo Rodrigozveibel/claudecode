@@ -274,7 +274,7 @@ async def _montar_conteudo(msgs: list[dict]) -> tuple[list[dict], bool]:
     for m in msgs:
         tipo = m.get("type")
         ultima_audio = tipo in ("audio", "ptt", "voice")
-        if tipo == "chat" or (not tipo and m.get("text")):
+        if tipo in ("chat", "text") or (not tipo and m.get("text")):
             blocos.append({"type": "text", "text": m.get("text") or ""})
             continue
         arq = await digisac.baixar_arquivo(m)
@@ -283,11 +283,16 @@ async def _montar_conteudo(msgs: list[dict]) -> tuple[list[dict], bool]:
             continue
         dados, mime = arq
         mime = (mime or "").split(";")[0]
+        if mime == "application/pdf" or mime in IMAGEM:
+            ultima_audio = False
         if ultima_audio or mime.startswith("audio/"):
             ultima_audio = True
             txt = await audio.transcrever(dados, mime)
+            if not txt and not settings().groq_api_key:
+                log.warning("Áudio recebido de %s, mas GROQ_API_KEY não está configurada", m.get("contactId"))
             blocos.append({"type": "text", "text": f"[áudio do lead, transcrito]: {txt}" if txt else
-                           "[lead mandou áudio, mas a transcrição está desligada: peça para escrever]"})
+                           "[lead mandou áudio que não foi possível ouvir: peça, com naturalidade, para escrever "
+                           "ou mandar de novo]"})
         elif mime in IMAGEM:
             blocos.append({"type": "image", "source": {"type": "base64", "media_type": mime,
                                                        "data": base64.b64encode(dados).decode()}})
@@ -543,15 +548,27 @@ async def _rodar_followups(pasta, mimetypes) -> int:
         quando = followup.proximo_envio(n, c["ultimo_contato"], c["followup_em"] or 0, s.fuso)
         if quando is None or quando > agora:
             continue
-        if not s.followup_fora_janela_24h and agora - c["ultimo_contato"] > 23 * 3600:
-            continue  # API oficial da Meta: fora da janela de 24h só com template aprovado
         texto, material = followup.mensagem(c["status"], n, db.get_lead(c["contact_id"]).get("nome") or "")
-        await digisac.enviar_texto(c["contact_id"], texto, c["service_id"])
+        try:  # um lead com erro não pode travar a fila dos outros
+            await digisac.enviar_texto(c["contact_id"], texto, c["service_id"])
+        except Exception:
+            if agora - c["ultimo_contato"] > 23 * 3600:
+                # API oficial da Meta recusa mensagem livre fora da janela de 24h: encerra a régua deste lead
+                log.warning("Follow-up %s/%s recusado para %s (provável janela de 24h da API oficial); régua "
+                            "encerrada", n + 1, followup.TOTAL, c["contact_id"])
+                db.salvar_conversa(c["contact_id"], followups=followup.TOTAL, followup_em=agora)
+            else:
+                log.exception("Follow-up %s/%s falhou para %s; nova tentativa no próximo ciclo",
+                              n + 1, followup.TOTAL, c["contact_id"])
+            continue
         if material and pasta.exists():
             for f in sorted(pasta.glob(f"{material}*"))[:2]:
-                await digisac.enviar_arquivo(c["contact_id"], f.read_bytes(),
-                                             mimetypes.guess_type(f.name)[0] or "application/octet-stream",
-                                             f.name, c["service_id"])
+                try:
+                    await digisac.enviar_arquivo(c["contact_id"], f.read_bytes(),
+                                                 mimetypes.guess_type(f.name)[0] or "application/octet-stream",
+                                                 f.name, c["service_id"])
+                except Exception:
+                    log.exception("Falha ao enviar material %s para %s", f.name, c["contact_id"])
         db.salvar_conversa(c["contact_id"], followups=n + 1, followup_em=agora)
         log.info("Follow-up %s/%s enviado para %s (%s)", n + 1, followup.TOTAL, c["contact_id"], c["status"])
         enviados += 1

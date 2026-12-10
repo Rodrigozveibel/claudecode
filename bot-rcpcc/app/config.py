@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     exito_parcelas_max: int = 0               # 0 = "parcelável, condições combinadas"
     # dívidas acima deste valor não fecham no WhatsApp: vão para reunião online gratuita
     limite_fechamento_whatsapp: float = 30000.0
+    # casos abaixo deste valor não seguem: nem proposta, nem reunião, nem encaminhamento comercial
+    valor_minimo_caso: float = 20000.0
     # ===== Dados para contrato e procuração (o que faltar sai como [PREENCHER] e você é avisado) =====
     escritorio_razao_social: str = "R ZVEIBEL ADVOGADOS"
     escritorio_cnpj: str = "23.481.388/0001-95"

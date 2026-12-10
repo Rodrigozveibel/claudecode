@@ -42,8 +42,9 @@ async def main():
             print("Digisac ERRO:", e)
     print("BACEN veículo set/2026:", await bacen.taxa_media_bacen("veiculo", "09/2026"))
     print("Agenda Google:", "ok" if agenda.agenda_configurada() else "não configurada (usa fallback)")
-    print("Transcrição:", "ok" if s.groq_api_key else "desligada")
-    print("Voz:", "ok" if s.elevenlabs_api_key and s.elevenlabs_voice_id else "desligada")
+    print("Ouvir áudio:", "ok" if s.groq_api_key else "DESLIGADO - falta GROQ_API_KEY (a Dani pede para o lead escrever)")
+    print("Responder em áudio:", "ok" if s.elevenlabs_api_key and s.elevenlabs_voice_id else "desligado (opcional)")
+    print("Valor mínimo do caso:", s.valor_minimo_caso, "| reunião acima de:", s.limite_fechamento_whatsapp)
 
 
 if __name__ == "__main__":

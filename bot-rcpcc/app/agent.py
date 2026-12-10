@@ -176,6 +176,13 @@ TOOLS = [
     _strict("transferir_humano",
             "Passa a conversa para a equipe humana e avisa o advogado.",
             {
+                "categoria": {"type": "string", "enum": ["comercial", "urgente", "pedido_do_lead", "reclamacao_ou_cliente",
+                                                       "outro_assunto_bancario"],
+                              "description": "comercial = proposta/desconto/superendividamento/caso para o advogado; "
+                                             "urgente = busca e apreensão, leilão, prazo; pedido_do_lead = pediu humano; "
+                                             "reclamacao_ou_cliente = reclamação, cliente atual ou parceiro; "
+                                             "outro_assunto_bancario = golpe/Pix, conta bloqueada, empréstimo não "
+                                             "reconhecido (não é revisional)"},
                 "motivo": {"type": "string"},
                 "urgente": {"type": "boolean"},
                 "resumo_caso": {"type": "string"},
@@ -213,6 +220,27 @@ async def _avisar_advogado(ctx: Contexto, titulo: str, corpo: str) -> None:
             await digisac.enviar_texto_numero(s.advogado_whatsapp, texto)
         except Exception:
             log.exception("Falha ao avisar advogado")
+
+
+def _divida(ctx: Contexto, *valores) -> float:
+    """Maior valor conhecido do caso (dívida atual, valor financiado ou o informado na chamada)."""
+    lead = db.get_lead(ctx.contact_id)
+    return max([float(v or 0) for v in valores] +
+               [float(lead.get("valor_divida_atual") or 0), float(lead.get("valor_financiado") or 0)])
+
+
+def _barrar_minimo(divida: float) -> str | None:
+    s = settings()
+    minimo = f"R$ {s.valor_minimo_caso:,.0f}".replace(",", ".")
+    if not divida:
+        return json.dumps({"ok": False, "erro": "Valor da dívida ainda desconhecido. Pergunte o valor total da dívida "
+                           "antes de avançar."})
+    if honorarios.abaixo_do_minimo(divida):
+        return json.dumps({"ok": False, "abaixo_do_minimo": True,
+                           "erro": f"Caso abaixo do mínimo de {minimo}: NÃO encaminhe, NÃO faça proposta, NÃO agende. "
+                                   "Use a mensagem de fora do escopo (sem citar o valor mínimo), ofereça os conteúdos "
+                                   "por e-mail e chame encerrar_atendimento."})
+    return None
 
 
 async def _enviar_documentos(ctx: Contexto, fechamento: bool) -> list[str]:
@@ -261,6 +289,7 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
         if nome == "registrar_lead":
             lead = db.get_lead(ctx.contact_id)
             lead.update({k: v for k, v in args.items() if v is not None and v != "nao_informada"})
+            db.salvar_conversa(ctx.contact_id, fluxo="rcpcc")
             score, classe, motivos = pontuar(lead)
             lead.update({"_score": score, "_classificacao": classe, "_motivos": motivos})
             db.salvar_lead(ctx.contact_id, lead, score, classe)
@@ -283,6 +312,8 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                                "dica": "Ofereça 2 ou 3 opções, não todas."}, ensure_ascii=False)
 
         if nome == "agendar_reuniao":
+            if (barrado := _barrar_minimo(_divida(ctx))):
+                return barrado
             lead = db.get_lead(ctx.contact_id)
             if lead.get("_classificacao") in (None, "frio", "desqualificado"):
                 return json.dumps({"ok": False, "erro": "Lead não qualificado. Rode registrar_lead primeiro; "
@@ -319,6 +350,8 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                                             "aqui mesmo. Não invente horário."})
 
         if nome == "calcular_honorarios":
+            if (barrado := _barrar_minimo(_divida(ctx, args["valor_divida"]))):
+                return barrado
             lead = db.get_lead(ctx.contact_id)
             divida = max(args["valor_divida"] or 0, lead.get("valor_divida_atual") or 0)
             r = honorarios.calcular(divida)
@@ -345,6 +378,8 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                                "instrucao": "O arquivo já foi enviado; não repita o conteúdo dele."})
 
         if nome == "registrar_fechamento":
+            if (barrado := _barrar_minimo(_divida(ctx, args.get("valor_divida")))):
+                return barrado
             divida_lead = max(args.get("valor_divida") or 0, db.get_lead(ctx.contact_id).get("valor_divida_atual") or 0)
             if honorarios.vai_para_reuniao(divida_lead):
                 return json.dumps({"ok": False, "erro": "Dívida acima do limite: este caso fecha na reunião com o "
@@ -429,6 +464,8 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                 "andamento e nunca preveja prazo ou resultado.")}, ensure_ascii=False)
 
         if nome == "transferir_humano":
+            if args["categoria"] in ("comercial", "urgente") and (barrado := _barrar_minimo(_divida(ctx))):
+                return barrado
             ctx.status_novo = "humano"
             titulo = "URGENTE - " if args["urgente"] else ""
             await _avisar_advogado(ctx, f"{titulo}Transferência para humano", f"{args['motivo']}\n{args['resumo_caso']}")
@@ -488,7 +525,7 @@ async def responder(ctx: Contexto, historico: list[dict], conteudo_usuario: list
         if resp.stop_reason == "refusal":
             log.warning("Recusa do modelo para %s: %s", ctx.contact_id, resp.stop_details)
             await executar_tool(ctx, "transferir_humano", {
-                "motivo": "robô não conseguiu responder", "urgente": False, "resumo_caso": "ver conversa"})
+                "categoria": "pedido_do_lead", "motivo": "robô não conseguiu responder", "urgente": False, "resumo_caso": "ver conversa"})
             return "Vou pedir para alguém da equipe continuar com você por aqui, tudo bem?", messages
 
         messages.append({"role": "assistant",
