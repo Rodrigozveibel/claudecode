@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 import logging
 import mimetypes
 from pathlib import Path
@@ -162,6 +163,35 @@ TOOLS = [
                "datas": _nullable("string", "Datas importantes (contrato, entrega prevista, vencimento...)"),
                "documentos": _nullable("string", "Documentos que o lead tem ou enviou"),
            }),
+    _livre("registrar_analise",
+           "Depois de LER contrato, extrato, print, boleto, notificação ou outro documento do caso que o lead "
+           "mandou: registre a análise. O sistema gera o parecer preliminar para o advogado e, quando a própria "
+           "Dani conduz a venda (dívida bancária até o limite), manda ao lead a análise preliminar em PDF. No "
+           "bancário, antes registre os números com registrar_lead e analisar_taxa. Só o que estiver ESCRITO no "
+           "documento; nada de suposição.",
+           {
+               "documentos_analisados": {"type": "array", "items": {"type": "string"},
+                                         "description": "Ex.: 'contrato de crédito pessoal (4 páginas)', "
+                                                        "'print do app do banco'"},
+               "legivel": {"type": "boolean", "description": "Os números estão nítidos o bastante para confiar?"},
+               "achados": {"type": "array", "description": (
+                   "Cobranças e cláusulas que podem ser questionadas, com o valor quando estiver escrito. Bancário: "
+                   "seguro prestamista ou outro seguro, tarifa de cadastro/avaliação/registro, capitalização diária, "
+                   "comissão de permanência, juros de mora acima de 1% a.m., multa acima de 2%, IOF financiado. "
+                   "Imobiliário: prazo de entrega e tolerância, multa por atraso, retenção no distrato, correção. "
+                   "Cobrança: título, vencimento, valor, assinaturas, garantias."),
+                   "items": {"type": "object", "properties": {
+                       "item": {"type": "string"}, "valor": {"type": ["number", "null"]},
+                       "onde": {"type": "string", "description": "Cláusula ou página"},
+                       "observacao_tecnica": {"type": "string", "description": "Para o advogado"}},
+                       "required": ["item"]}},
+               "pontos_de_atencao": {"type": "array", "items": {"type": "string"},
+                                     "description": "Riscos: renegociação, contrato antigo, busca e apreensão, "
+                                                    "atraso, documento incompleto..."},
+               "teses_sugeridas": {"type": "array", "items": {"type": "string"}, "description": "Uso interno"},
+               "documentos_faltantes": {"type": "array", "items": {"type": "string"}},
+               "resumo_para_advogado": {"type": "string"},
+           }),
     _strict("verificar_cliente",
             "Confere no cadastro do escritório se a pessoa (ou a empresa) já é cliente, pelo nome completo ou "
             "nome da empresa que ela informou. Use quando a pessoa disser que é cliente ou quando o sistema "
@@ -226,6 +256,61 @@ def _instrucao_quem_continua(ctx: "Contexto", area: str | None = None) -> str:
     return (f"Diga que {quem} vai continuar o atendimento aqui mesmo pelo WhatsApp. Não cite nome de advogado. "
             f"Fora do horário comercial (segunda a sexta, {s.horario_inicio}h às {s.horario_fim}h; veja "
             "[recebido em ...]), diga que o retorno é no próximo dia útil.")
+
+
+def _analise_vai_ao_lead(ctx: "Contexto", lead: dict, args: dict) -> bool:
+    """A própria Dani vende (bancário, dívida entre o mínimo e o limite) e o documento estava legível."""
+    if not settings().enviar_analise_ao_lead or lead.get("_perfil") == "cliente" or not args.get("legivel"):
+        return False
+    bancario = db.get_conversa(ctx.contact_id).get("fluxo") == "rcpcc" or lead.get("area") in (None, "bancario")
+    divida = _divida(ctx)
+    return bool(bancario and divida and not honorarios.abaixo_do_minimo(divida)
+                and not honorarios.acima_do_limite(divida))
+
+
+async def _registrar_analise(ctx: "Contexto", args: dict) -> str:
+    s = settings()
+    lead = db.get_lead(ctx.contact_id)
+    lead["analise"] = {**args, "em": time.time()}
+    db.salvar_lead(ctx.contact_id, lead, lead.get("_score"), lead.get("_classificacao"))
+    nome = (lead.get("contratante") or {}).get("nome_completo") or lead.get("nome") or ctx.nome or "lead"
+    tag = nome.split(" ")[0].lower()
+    if s.advogado_whatsapp:
+        try:
+            pdf = documentos.render_pdf(documentos.parecer_interno(lead, args))
+            documentos.salvar(ctx.contact_id, "parecer-preliminar", pdf)
+            await digisac.enviar_arquivo_numero(s.advogado_whatsapp, pdf, "application/pdf",
+                                                f"parecer-preliminar-{tag}.pdf",
+                                                f"Parecer preliminar (uso interno) - {nome}")
+        except Exception:
+            log.exception("Falha ao gerar/enviar o parecer de %s", ctx.contact_id)
+    if lead.get("area") in (None, "bancario"):
+        await _enviar_documentos(ctx, fechamento=False)  # pré-laudo de juros, se houver números
+    if _analise_vai_ao_lead(ctx, lead, args) and time.time() - lead.get("analise_lead_em", 0) > 300 \
+            and (blocos := documentos.analise_para_lead(lead, args)):
+        try:
+            pdf = documentos.render_pdf(blocos)
+            await digisac.enviar_arquivo(ctx.contact_id, pdf, "application/pdf", "analise-preliminar.pdf",
+                                         ctx.service_id)
+            lead = db.get_lead(ctx.contact_id)
+            lead["analise_lead_em"] = time.time()
+            db.salvar_lead(ctx.contact_id, lead, lead.get("_score"), lead.get("_classificacao"))
+            return json.dumps({"ok": True, "enviado_ao_lead": True, "instrucao": (
+                "O lead acabou de receber o PDF 'Análise preliminar do seu contrato'. Comente em 2 ou 3 frases "
+                "curtas os pontos principais (só fatos do documento; nunca diga que é ilegal ou abusivo nem "
+                "prometa resultado: 'pode ser questionado'). Em seguida vá para a proposta: geração de valor curta, "
+                "calcular_honorarios e termine pedindo a decisão ('Vamos começar?').")}, ensure_ascii=False)
+        except Exception:
+            log.exception("Falha ao enviar a análise preliminar ao lead %s", ctx.contact_id)
+    if not _divida(ctx) and args.get("legivel"):
+        return json.dumps({"ok": True, "enviado_ao_lead": False, "instrucao": (
+            "A análise foi para o advogado. Ainda falta o valor atual da dívida: pergunte agora (saldo devedor ou "
+            "quanto falta pagar). Quando o lead responder, registre com registrar_lead e chame "
+            "registrar_analise de novo, com os mesmos achados.")}, ensure_ascii=False)
+    return json.dumps({"ok": True, "enviado_ao_lead": False, "instrucao": (
+        "A análise foi para o advogado. Diga ao lead que recebeu os documentos e que eles vão ser analisados com "
+        "cuidado; não mostre o parecer nem cite conclusões. Peça o que faltar (documentos_faltantes) e siga o "
+        "fluxo (acima do limite: transferir_humano).")}, ensure_ascii=False)
 
 
 async def _avisar_advogado(ctx: Contexto, titulo: str, corpo: str) -> None:
@@ -471,6 +556,9 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
             lead.update({"_classificacao": classe, "_motivos": [f"{args['area']}: {args['tipo']}"]})
             db.salvar_lead(ctx.contact_id, lead, None, classe)
             return json.dumps({"ok": True, "classificacao": classe})
+
+        if nome == "registrar_analise":
+            return await _registrar_analise(ctx, args)
 
         if nome == "verificar_cliente":
             r = clientes.reconhecer(args.get("nome"))

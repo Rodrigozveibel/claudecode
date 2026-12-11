@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     responsavel_cobranca: str = "Regiane"
     # etiqueta do Digisac aplicada a todo lead que chega pelo criativo bancário (para medir o retorno do anúncio)
     tag_lead_anuncio: str = "Lead Bancário Instagram"
+    # quando a Dani conduz a venda (dívida bancária até o limite), manda ao lead a análise preliminar em PDF
+    enviar_analise_ao_lead: bool = True
     # ===== Assinatura digital (ZapSign) =====
     zapsign_api_token: str = ""                       # vazio = assinatura automática desligada
     zapsign_api_url: str = "https://api.zapsign.com.br/api/v1"

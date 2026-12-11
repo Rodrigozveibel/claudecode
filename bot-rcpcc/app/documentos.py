@@ -380,6 +380,115 @@ def pendentes(blocos: list[Bloco]) -> bool:
     return any(PREENCHER in (b.texto or "") or PREENCHER in str(b.linhas or "") for b in blocos)
 
 
+# ---------------------------------------------------------------- análise de documentos
+def _limpo(t) -> str:
+    return " ".join(str(t or "").replace("**", "").split())
+
+
+def _pct(x) -> str:
+    return f"{float(x):.2f}%".replace(".", ",")
+
+
+def _linha_taxa(lead: dict) -> str | None:
+    """Comparação da taxa com a média do Banco Central (números calculados pelo sistema, não pela IA)."""
+    taxa, media, mult = lead.get("taxa_contrato_am"), lead.get("media_bacen_am"), lead.get("multiplo_da_media")
+    if not (taxa and media):
+        return None
+    mes = lead.get("mes_referencia_bacen") or lead.get("mes_contratacao") or "do mês da contratação"
+    if mult and mult >= 1.1:
+        return (f"A taxa do seu contrato é de **{_pct(taxa)} ao mês**. A taxa média do Banco Central para esse tipo "
+                f"de contrato, na referência {mes}, era de **{_pct(media)} ao mês**: a sua taxa é "
+                f"**{f'{mult:.1f}'.replace('.', ',')} vezes** a média do mercado.")
+    return (f"A taxa do seu contrato ({_pct(taxa)} ao mês) está próxima da média do Banco Central ({_pct(media)} ao "
+            f"mês, referência {mes}). Por isso, o foco da análise fica nas demais cobranças.")
+
+
+def _achados_tabela(achados: list[dict]) -> list[list[str]]:
+    linhas = []
+    for a in achados or []:
+        item = _limpo(a.get("item"))
+        if not item:
+            continue
+        onde = _limpo(a.get("onde"))
+        linhas.append([item + (f" ({onde})" if onde else ""), brl(a["valor"]) if a.get("valor") else "valor a conferir"])
+    return linhas
+
+
+def parecer_interno(lead: dict, analise: dict) -> list[Bloco]:
+    """Parecer preliminar para o advogado que vai conduzir o caso (uso interno)."""
+    c = lead.get("contratante") or {}
+    nome = _limpo(c.get("nome_completo") or lead.get("nome")) or "Lead sem nome"
+    dados = [[rot, val] for rot, val in (
+        ("Banco / parte contrária", _limpo(lead.get("banco") or lead.get("parte_contraria"))),
+        ("Modalidade", MODALIDADES.get(lead.get("modalidade") or "", _limpo(lead.get("modalidade")))),
+        ("Contratação", _limpo(lead.get("mes_contratacao"))),
+        ("Valor financiado", brl(lead["valor_financiado"]) if lead.get("valor_financiado") else ""),
+        ("Parcela / prazo", " / ".join(x for x in (brl(lead["parcela"]) if lead.get("parcela") else "",
+                                                   f"{lead['n_parcelas']} meses" if lead.get("n_parcelas") else "")
+                                       if x)),
+        ("Parcelas pagas", _limpo(lead.get("parcelas_pagas"))),
+        ("Dívida atual informada", brl(lead["valor_divida_atual"]) if lead.get("valor_divida_atual") else ""),
+        ("Em dia?", {True: "sim", False: "não"}.get(lead.get("em_dia"), "")),
+    ) if val]
+    blocos = [
+        Bloco("aviso", "USO INTERNO - ANÁLISE GERADA PELA IA A PARTIR DOS DOCUMENTOS ENVIADOS PELO LEAD. CONFERIR "
+                       "COM O ORIGINAL ANTES DE QUALQUER USO."),
+        Bloco("titulo", "PARECER PRELIMINAR"),
+        Bloco("texto", f"**Cliente/lead:** {nome}<br/>**Documentos analisados:** "
+                       f"{'; '.join(_limpo(d) for d in analise.get('documentos_analisados') or []) or '-'}<br/>"
+                       f"**Legibilidade:** {'boa' if analise.get('legivel') else 'RUIM - números podem estar errados'}"),
+    ]
+    if dados:
+        blocos += [Bloco("subtitulo", "1. DADOS DO CONTRATO"), Bloco("tabela", linhas=dados)]
+    if (t := _linha_taxa(lead)):
+        blocos += [Bloco("subtitulo", "2. TAXA X MÉDIA DO BANCO CENTRAL"), Bloco("texto", t)]
+    if (tab := _achados_tabela(analise.get("achados"))):
+        blocos += [Bloco("subtitulo", "3. COBRANÇAS E CLÁUSULAS ENCONTRADAS"), Bloco("tabela", linhas=tab)]
+        obs = [f"**{_limpo(a.get('item'))}:** {_limpo(a.get('observacao_tecnica'))}"
+               for a in analise.get("achados") or [] if _limpo(a.get("observacao_tecnica"))]
+        blocos += [Bloco("texto", o) for o in obs]
+    for n, (chave, titulo) in enumerate((("pontos_de_atencao", "PONTOS DE ATENÇÃO E RISCOS"),
+                                         ("teses_sugeridas", "TESES A AVALIAR"),
+                                         ("documentos_faltantes", "DOCUMENTOS QUE FALTAM")), start=4):
+        itens = [_limpo(x) for x in analise.get(chave) or [] if _limpo(x)]
+        if itens:
+            blocos += [Bloco("subtitulo", f"{n}. {titulo}"), Bloco("texto", "<br/>".join(f"- {x}" for x in itens))]
+    if _limpo(analise.get("resumo_para_advogado")):
+        blocos += [Bloco("subtitulo", "7. RESUMO"), Bloco("texto", _limpo(analise["resumo_para_advogado"]))]
+    return blocos
+
+
+def analise_para_lead(lead: dict, analise: dict) -> list[Bloco] | None:
+    """Análise preliminar enviada ao lead quando a própria Dani conduz a venda. Só fatos do documento, sem
+    conclusão jurídica nem promessa de resultado. None se não houver nada concreto para mostrar."""
+    taxa = _linha_taxa(lead)
+    tab = _achados_tabela([a for a in analise.get("achados") or [] if a.get("valor")])
+    if not (taxa or tab):
+        return None
+    nome = _limpo((lead.get("contratante") or {}).get("nome_completo") or lead.get("nome"))
+    s = settings()
+    blocos = [Bloco("titulo", "ANÁLISE PRELIMINAR DO SEU CONTRATO")]
+    if nome:
+        blocos.append(Bloco("centro", f"Preparada para {nome}"))
+    docs = "; ".join(_limpo(d) for d in analise.get("documentos_analisados") or [])
+    blocos.append(Bloco("texto", f"Analisamos os documentos que você nos enviou{f' ({docs})' if docs else ''} e "
+                                 "separamos abaixo os pontos que chamaram a atenção."))
+    if taxa:
+        blocos += [Bloco("subtitulo", "Taxa de juros"), Bloco("texto", taxa)]
+    if tab:
+        blocos += [Bloco("subtitulo", "Cobranças identificadas no contrato"), Bloco("tabela", linhas=tab)]
+    blocos += [
+        Bloco("subtitulo", "O que isso significa"),
+        Bloco("texto", "Esses pontos podem ser questionados, conforme o caso. A confirmação e a estratégia ficam com o "
+                       "advogado, depois da análise completa dos documentos. O escritório negocia com o banco o tempo "
+                       "todo: antes e, se for necessário entrar com o processo, também durante ele."),
+        Bloco("texto", "Esta é uma análise preliminar, feita a partir dos documentos enviados, e não representa "
+                       "garantia de resultado."),
+        Bloco("centro", f"{s.nome_escritorio}"),
+    ]
+    return blocos
+
+
 # ---------------------------------------------------------------- pré-laudo
 def calcular_laudo(lead: dict, media_am: float | None, mes_ref: str | None) -> dict | None:
     pv, pmt, n = lead.get("valor_financiado"), lead.get("parcela"), lead.get("n_parcelas")
