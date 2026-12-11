@@ -144,13 +144,13 @@ def _resumir_json(x, prof: int = 0):
 
 
 @app.get("/reclassificar-anuncios")
-async def reclassificar_anuncios(secret: str = "", horas: float = 48):
+async def reclassificar_anuncios(secret: str = "", horas: float = 48, etiquetar: bool = True):
     """Lê o histórico do Digisac e conta quantos contatos chegaram por anúncio patrocinado (e qual). Passa para o
     fluxo certo só quem ainda está em triagem e falou nas últimas `horas`."""
     if secret != settings().webhook_secret:
         raise HTTPException(403)
     from collections import Counter
-    por_anuncio, reclass, verificados = Counter(), 0, 0
+    por_anuncio, reclass, verificados, etiquetados = Counter(), 0, 0, 0
     limite = time.time() - horas * 3600
     for c in db.listar_conversas():
         verificados += 1
@@ -164,11 +164,22 @@ async def reclassificar_anuncios(secret: str = "", horas: float = 48):
             continue
         ad = ads[-1]
         por_anuncio[ad["titulo"] or ad["texto"][:60]] += 1
+        if etiquetar and origem.anuncio_bancario(ad) and (await _etiquetar_lead_anuncio(c["contact_id"])).get("ok"):
+            etiquetados += 1
         recente = (c.get("ultimo_contato") or 0) >= limite
         if recente and c["status"] == "triagem" and await _anuncio_tardio(c["contact_id"], c, forcar=True):
             reclass += 1
     return {"conversas_verificadas": verificados, "vieram_de_anuncio": sum(por_anuncio.values()),
-            "por_anuncio": dict(por_anuncio.most_common()), "passaram_para_o_fluxo_certo": reclass}
+            "por_anuncio": dict(por_anuncio.most_common()), "passaram_para_o_fluxo_certo": reclass,
+            "etiquetados": etiquetados}
+
+
+@app.get("/teste-etiqueta")
+async def teste_etiqueta(secret: str = "", contact_id: str = ""):
+    """Aplica a etiqueta do criativo em um contato e mostra cada passo (diagnóstico)."""
+    if secret != settings().webhook_secret or not contact_id:
+        raise HTTPException(403)
+    return await _etiquetar_lead_anuncio(contact_id)
 
 
 @app.get("/debug-mensagens")
@@ -292,6 +303,8 @@ async def webhook(request: Request, secret: str = ""):
                                      and conv["status"] == "triagem"):
         db.salvar_conversa(cid, fluxo=fluxo, origem=motivo, service_id=m.get("serviceId"))
         log.info("Contato %s -> fluxo %s (%s)", cid, fluxo, motivo)
+        if fluxo == "rcpcc":
+            asyncio.create_task(_etiquetar_lead_anuncio(cid))
     _pendentes.setdefault(cid, []).append(m)
     t = _timers.get(cid)
     if t and not t.done():
@@ -358,6 +371,19 @@ async def _montar_conteudo(msgs: list[dict]) -> tuple[list[dict], bool]:
     return blocos, ultima_audio
 
 
+async def _etiquetar_lead_anuncio(cid: str) -> dict:
+    """Etiqueta do criativo bancário no Digisac (uma vez por contato), para medir o retorno do anúncio."""
+    s = settings()
+    if not s.tag_lead_anuncio or not s.digisac_token or db.kv_get(f"tag_anuncio:{cid}"):
+        return {"ok": True, "pulado": True}
+    r = await digisac.etiquetar(cid, s.tag_lead_anuncio)
+    if r.get("ok"):
+        db.kv_set(f"tag_anuncio:{cid}", "1")
+    else:
+        log.warning("Não consegui etiquetar %s como '%s': %s", cid, s.tag_lead_anuncio, r.get("passos"))
+    return r
+
+
 async def _anuncio_tardio(cid: str, conv: dict, forcar: bool = False) -> dict | None:
     """Procura no histórico do Digisac o anúncio patrocinado que trouxe o contato, caso o webhook não o tenha
     trazido (ou a conversa seja anterior a esta leitura). Uma vez por conversa. Devolve o anúncio, se achar."""
@@ -379,6 +405,8 @@ async def _anuncio_tardio(cid: str, conv: dict, forcar: bool = False) -> dict | 
         fluxo, motivo = origem.detectar({}, m)
         db.salvar_conversa(cid, fluxo=fluxo, origem=motivo)
         log.info("Contato %s -> fluxo %s (%s, achado no histórico)", cid, fluxo, motivo)
+        if fluxo == "rcpcc":
+            await _etiquetar_lead_anuncio(cid)
         return ad
     return None
 

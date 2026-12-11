@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     nome_assistente: str = "Dani"
     # quem a Dani apresenta como responsável pela área de cobrança (nas outras áreas: "um advogado da área")
     responsavel_cobranca: str = "Regiane"
+    # etiqueta do Digisac aplicada a todo lead que chega pelo criativo bancário (para medir o retorno do anúncio)
+    tag_lead_anuncio: str = "Lead Bancário Instagram"
 
     # ===== Honorários e regra de fechamento =====
     honorarios_fixo: float = 1970.0           # honorário inicial fixo (0 = robô não cita valores)

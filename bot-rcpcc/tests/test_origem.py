@@ -136,3 +136,50 @@ def test_anuncio_achado_no_historico_corrige_o_fluxo_uma_vez(monkeypatch, tmp_pa
     assert asyncio.run(main._anuncio_tardio("h2", db.get_conversa("h2"))) is None
     assert asyncio.run(main._anuncio_tardio("h2", db.get_conversa("h2"))) is None  # só consulta uma vez
     assert chamadas == ["h1", "h2"]
+
+
+def test_etiqueta_soma_sem_apagar_as_da_equipe(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path, DIGISAC_TOKEN="t")
+    from app import digisac, main
+    estado = {"tags": [{"id": "equipe-1"}]}
+    puts = []
+
+    class Resp:
+        def __init__(self, code, body): self.status_code, self._b, self.text = code, body, ""
+        def json(self): return self._b
+
+    class Cli:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def get(self, path, params=None):
+            if path == "/tags":
+                return Resp(200, {"data": [{"id": "tag-ig", "label": "Lead Bancário Instagram"}]})
+            return Resp(200, {"id": "x", "tags": list(estado["tags"])})
+        async def put(self, path, json=None):
+            puts.append(json); estado["tags"] = [{"id": i} for i in json["tagIds"]]; return Resp(200, {})
+        async def post(self, *a, **k): raise AssertionError("não deveria criar etiqueta")
+    monkeypatch.setattr(digisac, "_client", lambda: Cli())
+    digisac._TAGS.clear()
+    r = asyncio.run(main._etiquetar_lead_anuncio("x"))
+    assert r["ok"] and puts == [{"tagIds": ["equipe-1", "tag-ig"]}]
+    assert asyncio.run(main._etiquetar_lead_anuncio("x"))["pulado"]  # só uma vez por contato
+
+
+def test_etiqueta_nao_grava_se_nao_ler_as_atuais(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path, DIGISAC_TOKEN="t")
+    from app import digisac
+
+    class Resp:
+        def __init__(self, code, body): self.status_code, self._b, self.text = code, body, ""
+        def json(self): return self._b
+
+    class Cli:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def get(self, path, params=None):
+            return Resp(200, {"data": [{"id": "tag-ig", "label": "lead bancario instagram"}]}) if path == "/tags" \
+                else Resp(200, {"id": "x"})
+        async def put(self, *a, **k): raise AssertionError("não pode gravar sem ler as etiquetas atuais")
+    monkeypatch.setattr(digisac, "_client", lambda: Cli())
+    digisac._TAGS.clear()
+    assert asyncio.run(digisac.etiquetar("x", "Lead Bancário Instagram"))["ok"] is False

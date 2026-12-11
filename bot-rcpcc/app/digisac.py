@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import unicodedata
 
 import httpx
 
@@ -160,6 +161,78 @@ async def baixar_arquivo(msg: dict, tentativas: int = 6) -> tuple[bytes, str] | 
     if not mime or mime in ("application/octet-stream", "binary/octet-stream"):
         mime = _mime_pelos_bytes(r.content) or mime or "application/octet-stream"
     return r.content, mime
+
+
+def _rotulo(t: str) -> str:
+    t = unicodedata.normalize("NFKD", t or "").encode("ascii", "ignore").decode()
+    return " ".join(t.lower().split())
+
+
+_TAGS: dict[str, str] = {}
+
+
+def _itens(d) -> list:
+    if isinstance(d, dict):
+        d = d.get("data", d.get("rows", []))
+    return d if isinstance(d, list) else []
+
+
+async def id_da_etiqueta(rotulo: str, passos: list[str]) -> str | None:
+    """Id da etiqueta no Digisac; cria a etiqueta se ela ainda não existir."""
+    if rotulo in _TAGS:
+        return _TAGS[rotulo]
+    alvo = _rotulo(rotulo)
+    async with _client() as c:
+        r = await c.get("/tags", params={"perPage": 500})
+        passos.append(f"GET /tags -> {r.status_code}")
+        if r.status_code == 200:
+            for t in _itens(r.json()):
+                if isinstance(t, dict) and _rotulo(t.get("label") or t.get("name") or "") == alvo and t.get("id"):
+                    _TAGS[rotulo] = t["id"]
+                    return t["id"]
+        r = await c.post("/tags", json={"label": rotulo})
+        passos.append(f"POST /tags -> {r.status_code} {r.text[:200]}")
+        if r.status_code < 300 and isinstance(r.json(), dict) and r.json().get("id"):
+            _TAGS[rotulo] = r.json()["id"]
+            return _TAGS[rotulo]
+    return None
+
+
+async def etiquetas_do_contato(contact_id: str, passos: list[str]) -> list[str] | None:
+    async with _client() as c:
+        r = await c.get(f"/contacts/{contact_id}", params={"include": "tags"})
+    passos.append(f"GET contato com tags -> {r.status_code}")
+    if r.status_code != 200 or not isinstance(r.json(), dict):
+        return None
+    d = r.json()
+    if isinstance(d.get("tags"), list):
+        return [t.get("id") for t in d["tags"] if isinstance(t, dict) and t.get("id")]
+    if isinstance(d.get("tagIds"), list):
+        return list(d["tagIds"])
+    passos.append("contato veio sem 'tags'/'tagIds'")
+    return None
+
+
+async def etiquetar(contact_id: str, rotulo: str) -> dict:
+    """Acrescenta a etiqueta ao contato SEM tirar as que ele já tem, e confere se ficou gravada."""
+    passos: list[str] = []
+    try:
+        tag = await id_da_etiqueta(rotulo, passos)
+        if not tag:
+            return {"ok": False, "passos": passos}
+        atuais = await etiquetas_do_contato(contact_id, passos)
+        if atuais is None:  # sem ler as atuais, gravar poderia apagar etiquetas da equipe
+            return {"ok": False, "passos": passos}
+        if tag in atuais:
+            return {"ok": True, "ja_tinha": True, "passos": passos}
+        async with _client() as c:
+            r = await c.put(f"/contacts/{contact_id}", json={"tagIds": atuais + [tag]})
+        passos.append(f"PUT contato tagIds -> {r.status_code} {r.text[:150] if r.status_code >= 300 else ''}")
+        depois = await etiquetas_do_contato(contact_id, passos) or []
+        return {"ok": tag in depois, "passos": passos}
+    except httpx.HTTPError as e:
+        passos.append(f"erro {type(e).__name__}")
+        return {"ok": False, "passos": passos}
 
 
 async def listar_mensagens(contact_id: str, n: int = 10) -> list[dict] | dict:
