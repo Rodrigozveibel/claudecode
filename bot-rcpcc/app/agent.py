@@ -188,8 +188,9 @@ TOOLS = [
                 "resumo_caso": {"type": "string"},
             }),
     _strict("encerrar_atendimento",
-            "Encerra o atendimento de lead fora do escopo, depois de se despedir. Se o lead aceitou receber "
-            "conteúdos do escritório, informe o e-mail para a newsletter.",
+            "Encerra o atendimento depois de se despedir: lead fora do escopo, ou que só consegue pagar o escritório "
+            "quando o caso for resolvido (motivo 'só paga no final'). Se o lead aceitou receber conteúdos do "
+            "escritório, informe o e-mail para a newsletter.",
             {"motivo": {"type": "string"}, "email_newsletter": _nullable("string", "")}),
 ]
 
@@ -496,10 +497,12 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
             return json.dumps({"ok": True, "instrucao": _instrucao_quem_continua(ctx, area)}, ensure_ascii=False)
 
         if nome == "encerrar_atendimento":
+            lead = db.get_lead(ctx.contact_id)
+            lead["motivo_encerramento"] = args.get("motivo")
             if args.get("email_newsletter"):
-                lead = db.get_lead(ctx.contact_id)
                 lead["email_newsletter"] = args["email_newsletter"]
-                db.salvar_lead(ctx.contact_id, lead, lead.get("_score"), "newsletter")
+            db.salvar_lead(ctx.contact_id, lead, lead.get("_score"),
+                           "newsletter" if args.get("email_newsletter") else lead.get("_classificacao"))
             ctx.status_novo = "encerrado"
             ctx.eventos.append("encerrar")
             return json.dumps({"ok": True})

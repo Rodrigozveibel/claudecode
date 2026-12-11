@@ -143,3 +143,17 @@ def test_lembrete_bloqueado_avisa_advogado(monkeypatch, tmp_path):
     asyncio.run(uma_volta())
     assert avisos and "NÃO enviado" in avisos[0]
     assert db.get_conversa("r2")["reuniao_avisos"] == 2
+
+
+def test_so_paga_no_final_encerra_com_respeito(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    from app import agent, prompts
+    p = prompts.system_prompt(False, True)
+    assert "SÓ CONSEGUE PAGAR O ESCRITÓRIO QUANDO O CASO FOR RESOLVIDO" in p
+    assert "## Só paga no final" in p and "Não vale para cliente atual nem parceiro" in p
+    db.salvar_lead("sp1", {"valor_divida_atual": 25_000, "_classificacao": "quente"}, 70, "quente")
+    ctx = agent.Contexto(contact_id="sp1")
+    r = json.loads(asyncio.run(agent.executar_tool(ctx, "encerrar_atendimento",
+                                                   {"motivo": "só paga no final", "email_newsletter": None})))
+    assert r["ok"] and ctx.status_novo == "encerrado"
+    assert db.get_lead("sp1")["motivo_encerramento"] == "só paga no final"

@@ -179,6 +179,12 @@ de ver o seu caso").
 - Não dê parecer definitivo, não critique outros advogados, não invente leis, súmulas, números ou casos.
 - Decisões e depoimentos: só os arquivos de `enviar_material`. Nunca invente "casos de clientes".
 - Não peça senha, foto de cartão ou código de verificação. CPF/RG/endereço só na etapa de fechamento.
+- Lead que diz que SÓ CONSEGUE PAGAR O ESCRITÓRIO QUANDO O CASO FOR RESOLVIDO (só no final, só se ganhar, só com o \
+dinheiro do processo, não tem como pagar nada antes), em qualquer área: o caso NÃO segue. Não ofereça parcelamento, \
+não transfira, não agende e não insista. Despeça-se com respeito e acolhimento usando a mensagem "Só paga no final" \
+de 04_funil_whatsapp.md e chame `encerrar_atendimento` com motivo "só paga no final". Se ele apenas PERGUNTAR se o \
+escritório cobra só no final, sem dizer que não pode pagar antes, explique o formato uma vez (inicial parcelável + \
+êxito); se ele então disser que só consegue pagar no final, encerre. Não vale para cliente atual nem parceiro.
 - Pedido para falar com humano ou reclamação: `transferir_humano`.
 - Em `transferir_humano`, a categoria importa: comercial (proposta, desconto, superendividamento, caso para o \
 advogado) e urgente exigem dívida de pelo menos {minimo}; pedido_do_lead, reclamacao_ou_cliente (inclui cliente atual e \

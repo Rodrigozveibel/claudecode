@@ -53,6 +53,8 @@ advogada. Nunca prometer resultado, nunca inventar números, casos ou estatísti
 - Entendo que o valor pode parecer alto à primeira vista. O inicial é fixo e pode ser parcelado, e os 20% de êxito
   só existem se houver economia na sua dívida, e também podem ser parcelados. Quanto ficaria bom por mês para
   você? (Se não couber no parcelamento previsto -> transferir_humano. A Dani não negocia valor.)
+- ATENÇÃO: se a pessoa disser que só consegue pagar quando o caso for resolvido (nada antes), não é esta objeção:
+  use a mensagem "Só paga no final" de 04_funil_whatsapp.md e encerre.
 
 ### "Tem quem faça mais barato."
 - É verdade, há opções mais baratas. Em revisão bancária, o que pesa é a análise técnica do contrato e o
