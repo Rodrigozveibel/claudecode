@@ -144,6 +144,12 @@ def apagar_contato(contact_id: str) -> None:
         conn().commit()
 
 
+def listar_conversas() -> list[dict]:
+    with _lock:
+        rows = conn().execute("SELECT contact_id, status, fluxo, origem, ultimo_contato FROM conversas").fetchall()
+    return [dict(r) for r in rows]
+
+
 def listar_leads() -> list[dict]:
     with _lock:
         rows = conn().execute(

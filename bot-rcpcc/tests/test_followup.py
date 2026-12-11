@@ -74,7 +74,8 @@ def test_loop_envia_so_o_que_venceu(tmp_path, monkeypatch):
     monkeypatch.setattr(digisac, "enviar_texto", fake_texto)
     monkeypatch.setattr(main, "datetime", type("D", (), {"now": staticmethod(
         lambda tz=None: datetime(2026, 12, 1, 15, 0, tzinfo=ZoneInfo(TZ)))}))
-    agora = time.time()
+    agora = datetime(2026, 12, 1, 15, 0, tzinfo=ZoneInfo(TZ)).timestamp()  # relógio fixo: teste não depende da hora
+    monkeypatch.setattr(main, "time", type("T", (), {"time": staticmethod(lambda: agora)}))
     db.get_conversa("a"); db.salvar_conversa("a", fluxo="rcpcc", status="triagem", ultimo_contato=agora - 3 * 3600)
     db.get_conversa("b"); db.salvar_conversa("b", fluxo="rcpcc", status="triagem", ultimo_contato=agora - 600)
     db.get_conversa("c"); db.salvar_conversa("c", fluxo="geral", status="triagem", ultimo_contato=agora - 3 * 3600)

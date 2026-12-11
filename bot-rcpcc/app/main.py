@@ -143,6 +143,34 @@ def _resumir_json(x, prof: int = 0):
     return x
 
 
+@app.get("/reclassificar-anuncios")
+async def reclassificar_anuncios(secret: str = "", horas: float = 48):
+    """Lê o histórico do Digisac e conta quantos contatos chegaram por anúncio patrocinado (e qual). Passa para o
+    fluxo certo só quem ainda está em triagem e falou nas últimas `horas`."""
+    if secret != settings().webhook_secret:
+        raise HTTPException(403)
+    from collections import Counter
+    por_anuncio, reclass, verificados = Counter(), 0, 0
+    limite = time.time() - horas * 3600
+    for c in db.listar_conversas():
+        verificados += 1
+        try:
+            msgs = await digisac.listar_mensagens(c["contact_id"], 50)
+        except Exception:
+            continue
+        ads = [origem.contexto_anuncio(m) for m in (msgs if isinstance(msgs, list) else []) if not m.get("isFromMe")]
+        ads = [a for a in ads if a]
+        if not ads:
+            continue
+        ad = ads[-1]
+        por_anuncio[ad["titulo"] or ad["texto"][:60]] += 1
+        recente = (c.get("ultimo_contato") or 0) >= limite
+        if recente and c["status"] == "triagem" and await _anuncio_tardio(c["contact_id"], c, forcar=True):
+            reclass += 1
+    return {"conversas_verificadas": verificados, "vieram_de_anuncio": sum(por_anuncio.values()),
+            "por_anuncio": dict(por_anuncio.most_common()), "passaram_para_o_fluxo_certo": reclass}
+
+
 @app.get("/debug-mensagens")
 async def debug_mensagens(secret: str = "", contact_id: str = "", n: int = 6):
     """Estrutura das últimas mensagens de um contato no Digisac (textos cortados), para ajustar a leitura."""
@@ -295,6 +323,9 @@ async def _montar_conteudo(msgs: list[dict]) -> tuple[list[dict], bool]:
     for m in msgs:
         tipo = m.get("type")
         ultima_audio = tipo in ("audio", "ptt", "voice")
+        if (ad := origem.contexto_anuncio(m)):
+            blocos.append({"type": "text", "text": f"[o lead chegou clicando no anúncio patrocinado \"{ad['titulo']}\""
+                                                   f": \"{ad['texto']}\". Não pergunte de qual anúncio veio.]"})
         if tipo in ("chat", "text") or (not tipo and m.get("text")):
             blocos.append({"type": "text", "text": m.get("text") or ""})
             continue
@@ -327,6 +358,31 @@ async def _montar_conteudo(msgs: list[dict]) -> tuple[list[dict], bool]:
     return blocos, ultima_audio
 
 
+async def _anuncio_tardio(cid: str, conv: dict, forcar: bool = False) -> dict | None:
+    """Procura no histórico do Digisac o anúncio patrocinado que trouxe o contato, caso o webhook não o tenha
+    trazido (ou a conversa seja anterior a esta leitura). Uma vez por conversa. Devolve o anúncio, se achar."""
+    if conv.get("fluxo") == "rcpcc" or (conv.get("origem") or "").startswith("anúncio patrocinado"):
+        return None
+    if conv.get("status") not in ("triagem", None) or (db.kv_get(f"ctwa:{cid}") and not forcar):
+        return None
+    if not settings().digisac_token:
+        return None
+    db.kv_set(f"ctwa:{cid}", "1")
+    try:
+        msgs = await digisac.listar_mensagens(cid, 50)
+    except Exception:
+        log.exception("Falha ao buscar histórico de %s para achar o anúncio", cid)
+        return None
+    for m in reversed(msgs if isinstance(msgs, list) else []):
+        if m.get("isFromMe") or not (ad := origem.contexto_anuncio(m)):
+            continue
+        fluxo, motivo = origem.detectar({}, m)
+        db.salvar_conversa(cid, fluxo=fluxo, origem=motivo)
+        log.info("Contato %s -> fluxo %s (%s, achado no histórico)", cid, fluxo, motivo)
+        return ad
+    return None
+
+
 async def _atender(cid: str, msgs: list[dict]):
     s = settings()
     conv = db.get_conversa(cid)
@@ -336,6 +392,8 @@ async def _atender(cid: str, msgs: list[dict]):
     if conv["pausado_ate"] > time.time():
         log.info("Contato %s pausado (humano respondeu); robô calado", cid)
         return
+    if await _anuncio_tardio(cid, conv):
+        conv = db.get_conversa(cid)
     if conv["fluxo"] != "rcpcc" and s.outras_areas_modo == "silencio":
         return  # só atua em lead do criativo; o resto fica com a equipe
     contato = await digisac.get_contato(cid)
@@ -401,9 +459,14 @@ async def _atender(cid: str, msgs: list[dict]):
         db.salvar_conversa(cid, status="cliente")
 
     conteudo, foi_audio = await _montar_conteudo(msgs)
-    nota_origem = (f"[sistema: lead veio do anúncio de revisão bancária ({conv['origem']}) - use o fluxo RCPCC]"
-                   if conv["fluxo"] == "rcpcc" else
-                   "[sistema: lead NÃO veio do anúncio de revisão bancária - aplique a TRIAGEM DE ÁREAS]")
+    if conv["fluxo"] == "rcpcc":
+        nota_origem = (f"[sistema: lead veio do anúncio de revisão bancária ({conv['origem']}) - use o fluxo RCPCC. "
+                       "O assunto já é dívida/contrato com banco: não pergunte de qual anúncio ou assunto veio.]")
+    elif (conv["origem"] or "").startswith("anúncio patrocinado"):
+        nota_origem = (f"[sistema: lead clicou no {conv['origem']}. Não é o anúncio de revisão bancária: aplique a "
+                       "TRIAGEM DE ÁREAS partindo do assunto do anúncio, sem perguntar de qual anúncio veio.]")
+    else:
+        nota_origem = "[sistema: lead NÃO veio do anúncio de revisão bancária - aplique a TRIAGEM DE ÁREAS]"
     if not conv["mensagens"] or conv["origem"] != lead.get("_origem_informada"):
         conteudo.insert(1, {"type": "text", "text": nota_origem})
         lead = db.get_lead(cid); lead["_origem_informada"] = conv["origem"]
