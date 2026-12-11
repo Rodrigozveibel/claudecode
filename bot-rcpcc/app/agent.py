@@ -313,6 +313,27 @@ async def _registrar_analise(ctx: "Contexto", args: dict) -> str:
         "fluxo (acima do limite: transferir_humano).")}, ensure_ascii=False)
 
 
+async def _enviar_proposta(ctx: "Contexto", divida: float) -> bool:
+    """Proposta de honorários em PDF (visual law) para o lead. No máximo uma por hora, nunca para cliente."""
+    lead = db.get_lead(ctx.contact_id)
+    if not settings().enviar_proposta_pdf or lead.get("_perfil") == "cliente" \
+            or time.time() - lead.get("proposta_pdf_em", 0) < 3600:
+        return False
+    try:
+        pdf = documentos.render_pdf(documentos.proposta(lead, divida))
+        documentos.salvar(ctx.contact_id, "proposta", pdf)
+        nome = (lead.get("contratante") or {}).get("nome_completo") or lead.get("nome") or ctx.nome or "cliente"
+        await digisac.enviar_arquivo(ctx.contact_id, pdf, "application/pdf",
+                                     f"proposta-{nome.split(' ')[0].lower()}.pdf", ctx.service_id)
+    except Exception:
+        log.exception("Falha ao enviar a proposta em PDF para %s", ctx.contact_id)
+        return False
+    lead = db.get_lead(ctx.contact_id)
+    lead["proposta_pdf_em"] = time.time()
+    db.salvar_lead(ctx.contact_id, lead, lead.get("_score"), lead.get("_classificacao"))
+    return True
+
+
 async def _avisar_advogado(ctx: Contexto, titulo: str, corpo: str) -> None:
     s = settings()
     lead = db.get_lead(ctx.contact_id)
@@ -469,6 +490,11 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                 lead = db.get_lead(ctx.contact_id)
                 lead["proposta"] = r
                 db.salvar_lead(ctx.contact_id, lead, lead.get("_score"), lead.get("_classificacao"))
+                if await _enviar_proposta(ctx, divida):
+                    r["proposta_pdf_enviada"] = True
+                    r["instrucao"] = ("O lead acabou de receber a proposta em PDF. Na mensagem, NÃO repita o PDF: "
+                                      "resuma em 2 a 4 linhas (inicial à vista ou parcelado e êxito só se houver "
+                                      "economia) e peça a decisão. " + r["instrucao"])
             return json.dumps(r, ensure_ascii=False)
 
         if nome == "enviar_material":

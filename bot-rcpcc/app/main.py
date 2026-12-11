@@ -10,7 +10,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 
 from . import agent, assinatura, audio, clientes, db, digisac, followup, origem, zapsign
 from .config import settings
@@ -155,6 +155,34 @@ async def teste_zapsign(secret: str = ""):
     r["falta_no_railway"] = documentos.pendencias_escritorio()
     r["link_de_aprovacao_exemplo"] = assinatura.link("exemplo")
     return r
+
+
+@app.get("/amostra")
+async def amostra(secret: str = "", doc: str = "proposta"):
+    """PDF de exemplo, com dados fictícios, para conferir o visual (proposta, contrato, procuracao ou analise)."""
+    if not secret or secret != settings().webhook_secret:
+        raise HTTPException(403)
+    from . import documentos
+    c = {"nome_completo": "Maria Exemplo da Silva", "nacionalidade": "brasileira", "estado_civil": "casada",
+         "profissao": "professora", "rg": "12.345.678-9", "cpf": "529.982.247-25",
+         "endereco_com_cep": "Rua Exemplo, 100, Centro, Taubaté/SP, CEP 12000-000", "email": "maria@exemplo.com",
+         "forma_pagamento": "parcelado", "parcelas": 10}
+    lead = {"nome": c["nome_completo"], "banco": "Banco Exemplo S.A.", "valor_divida_atual": 25000,
+            "modalidade": "veiculo", "taxa_contrato_am": 3.9, "media_bacen_am": 1.95, "multiplo_da_media": 2.0,
+            "mes_referencia_bacen": "03/2024", "contratante": c}
+    analise = {"documentos_analisados": ["contrato de financiamento"], "legivel": True,
+               "achados": [{"item": "Seguro prestamista", "valor": 1234.5, "onde": "cláusula 7"},
+                           {"item": "Tarifa de cadastro", "valor": 800, "onde": "quadro resumo"}]}
+    blocos = {"proposta": lambda: documentos.proposta(lead, 25000),
+              "contrato": lambda: documentos.contrato(c, lead["banco"], 25000, "15/01/2027", final=True),
+              "procuracao": lambda: documentos.procuracao(c, lead["banco"], final=True),
+              "analise": lambda: documentos.analise_para_lead(lead, analise)}
+    if doc not in blocos:
+        raise HTTPException(404, f"doc deve ser um de: {', '.join(blocos)}")
+    pdf = documentos.render_pdf(blocos[doc]())
+    return Response(pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="amostra-{doc}.pdf"',
+                             "X-Fonte": documentos.fonte()[0]})
 
 
 @app.get("/aprovar/{token}", response_class=HTMLResponse)

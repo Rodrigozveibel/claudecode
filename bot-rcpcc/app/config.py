@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     fuso: str = "America/Sao_Paulo"
 
     nome_escritorio: str = "R Zveibel Advogados"
+    rodape_contatos: str = "(12) 9 8113-0319  ·  rzadvogados@rz.adv.br  ·  www.rz.adv.br"  # rodapé dos PDFs
+    enviar_proposta_pdf: bool = True       # manda a proposta em PDF (visual law) junto com os valores
+    validade_proposta_dias: int = 7
     nome_advogado: str = "Dr. Rodrigo Zveibel Gonçalves (OAB/SP 347.600)"
     nome_assistente: str = "Dani"
     # quem a Dani apresenta como responsável pela área de cobrança (nas outras áreas: "um advogado da área")

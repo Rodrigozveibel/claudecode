@@ -1,29 +1,31 @@
-"""Gera contrato de honorários, procuração e pré-laudo de juros no timbrado do escritório.
+"""Gera proposta, contrato de honorários, procuração, análises e pré-laudo na identidade visual do escritório.
 
-Saída: PDF no timbrado oficial (para assinatura digital) + DOCX editável (para ajustes).
+Visual law: fundo branco, destaques em vermelho, Verdana 11, logo no cabeçalho e contatos no rodapé.
+Saída: PDF (para enviar e assinar) + DOCX editável (para ajustes).
 Tudo é MINUTA para revisão do advogado antes de seguir ao cliente.
 """
 from __future__ import annotations
 
 import io
 import logging
+import re
 from dataclasses import dataclass
 from datetime import date
+from functools import lru_cache
 from pathlib import Path
 
-from pypdf import PdfReader, PdfWriter
-from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY
+from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_RIGHT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import cm
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.pdfgen import canvas as rl_canvas
+from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from . import bacen
 from .config import settings
 
 log = logging.getLogger("documentos")
 BASE = Path(__file__).resolve().parent.parent
-TIMBRADO = BASE / "templates" / "timbrado.pdf"
 PREENCHER = "[PREENCHER]"
 MODALIDADES = {"veiculo": "aquisição de veículos", "pessoal_nao_consignado": "crédito pessoal não consignado",
                "consignado_inss": "crédito consignado INSS", "consignado_privado": "consignado setor privado",
@@ -101,29 +103,100 @@ def _v(x) -> str:
     return str(x).strip() if x not in (None, "") else PREENCHER
 
 
-# ---------------------------------------------------------------- render
+# ---------------------------------------------------------------- identidade visual (visual law)
+LOGO = BASE / "templates" / "logo_rz.png"
+VERMELHO = "#B81F2E"
+TEXTO_COR = "#262626"
+CINZA = "#707070"
+TINTA = "#FBEEEF"   # fundo dos quadros
+FIO = "#EBC9CD"     # linhas finas
+MARGEM = 2.2 * cm
+LARGURA = A4[0] - 2 * MARGEM
+_PASTAS_FONTE = (Path("/usr/share/fonts/truetype/msttcorefonts"), BASE / "templates" / "fontes",
+                 Path("/usr/share/fonts/truetype/dejavu"))
+_FAMILIAS = (("Verdana", ("verdana.ttf", "verdanab.ttf", "verdanai.ttf", "verdanaz.ttf")),
+             ("DejaVuSans", ("dejavusans.ttf", "dejavusans-bold.ttf", "dejavusans-oblique.ttf",
+                             "dejavusans-boldoblique.ttf")))
+
+
 @dataclass
 class Bloco:
-    tipo: str  # titulo | subtitulo | texto | centro | assinatura | tabela | espaco
+    tipo: str  # titulo | subtitulo | texto | centro | aviso | pequeno | assinatura | tabela | resumo | passos |
+    #            destaque | espaco
     texto: str = ""
     linhas: list | None = None
 
 
-_ESTILOS = {
-    "titulo": ParagraphStyle("t", fontName="Times-Bold", fontSize=13, alignment=TA_CENTER, spaceAfter=14),
-    "subtitulo": ParagraphStyle("s", fontName="Times-Bold", fontSize=11, spaceBefore=8, spaceAfter=4),
-    "texto": ParagraphStyle("p", fontName="Times-Roman", fontSize=11, leading=15, alignment=TA_JUSTIFY,
-                            spaceAfter=6),
-    "centro": ParagraphStyle("c", fontName="Times-Roman", fontSize=11, alignment=TA_CENTER, spaceAfter=6),
-    "aviso": ParagraphStyle("a", fontName="Times-Bold", fontSize=9, alignment=TA_CENTER, spaceAfter=10,
-                            textColor="#9b1c1c"),
-}
+def _achar(nome: str) -> Path | None:
+    for pasta in _PASTAS_FONTE:
+        if pasta.is_dir():
+            for f in pasta.iterdir():
+                if f.name.lower() == nome:
+                    return f
+    return None
 
 
-def _negrito(t: str) -> str:
-    """**trecho** vira negrito no PDF."""
+@lru_cache(maxsize=1)
+def fonte() -> tuple[str, str]:
+    """Verdana, padrão do escritório. Sem ela no servidor, DejaVu Sans (desenho quase igual); por último Helvetica."""
+    from reportlab.lib.fonts import addMapping
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    for familia, arquivos in _FAMILIAS:
+        achados = [_achar(a) for a in arquivos]
+        if not (achados[0] and achados[1]):
+            continue
+        try:
+            nomes = [familia, f"{familia}-Bold", f"{familia}-Italic", f"{familia}-BoldItalic"]
+            for nome, arq in zip(nomes, [achados[0], achados[1], achados[2] or achados[0], achados[3] or achados[1]]):
+                pdfmetrics.registerFont(TTFont(nome, str(arq)))
+            for negrito, italico, nome in ((0, 0, nomes[0]), (1, 0, nomes[1]), (0, 1, nomes[2]), (1, 1, nomes[3])):
+                addMapping(familia, negrito, italico, nome)
+            return familia, nomes[1]
+        except Exception:
+            log.exception("Falha ao carregar a fonte %s", familia)
+    log.warning("Verdana/DejaVu não encontradas: usando Helvetica nos PDFs")
+    return "Helvetica", "Helvetica-Bold"
+
+
+@lru_cache(maxsize=1)
+def _estilos() -> dict[str, ParagraphStyle]:
+    f, fb = fonte()
+    base = {"fontName": f, "fontSize": 11, "leading": 16, "textColor": TEXTO_COR}
+
+    def e(nome: str, **kw) -> ParagraphStyle:
+        return ParagraphStyle(nome, **{**base, **kw})
+
+    return {
+        "titulo": e("titulo", fontName=fb, fontSize=15, leading=20, alignment=TA_CENTER, textColor=VERMELHO,
+                    spaceBefore=2, spaceAfter=10),
+        "subtitulo": e("subtitulo", fontName=fb, textColor=VERMELHO),
+        "texto": e("texto", alignment=TA_JUSTIFY, spaceAfter=7),
+        "centro": e("centro", alignment=TA_CENTER, spaceAfter=6),
+        "aviso": e("aviso", fontName=fb, fontSize=8.5, leading=11.5, alignment=TA_CENTER, textColor=VERMELHO),
+        "pequeno": e("pequeno", fontSize=8.5, leading=12, textColor=CINZA, spaceAfter=6),
+        "celula": e("celula"),
+        "celula_dir": e("celula_dir", alignment=TA_RIGHT),
+        "cabecalho": e("cabecalho", fontName=fb, textColor="#FFFFFF"),
+        "rotulo": e("rotulo", fontName=fb, fontSize=8.5, leading=12, textColor=VERMELHO),
+        "numero": e("numero", fontName=fb, fontSize=14, leading=17, alignment=TA_CENTER, textColor="#FFFFFF"),
+        "assinatura": e("assinatura", alignment=TA_CENTER, leading=15),
+    }
+
+
+def _negrito(t: str, destaque: bool = False) -> str:
+    """**trecho** vira negrito e *trecho* vira itálico. destaque=True pinta de vermelho o rótulo inicial em negrito
+    ("**Cláusula 5ª.**", "**CONTRATANTE:**"), que é o que guia o olho na leitura (visual law)."""
     partes = _esc_keep(t).split("**")
-    return "".join(f"<b>{p}</b>" if i % 2 else p for i, p in enumerate(partes))
+    saida = []
+    for i, p in enumerate(partes):
+        p = re.sub(r"\*([^*\n]+)\*", r"<i>\1</i>", p)
+        if i % 2:
+            p = f'<font color="{VERMELHO}">{p}</font>' if destaque and i == 1 and not partes[0].strip() else p
+            p = f"<b>{p}</b>"
+        saida.append(p)
+    return "".join(saida)
 
 
 def _esc_keep(t: str) -> str:
@@ -131,79 +204,243 @@ def _esc_keep(t: str) -> str:
             .replace("&lt;br/&gt;", "<br/>"))
 
 
-def render_pdf(blocos: list[Bloco]) -> bytes:
-    corpo = io.BytesIO()
-    doc = SimpleDocTemplate(corpo, pagesize=A4, leftMargin=2.5 * cm, rightMargin=2.5 * cm,
-                            topMargin=4.0 * cm, bottomMargin=4.6 * cm)
-    flow = []
-    for b in blocos:
-        if b.tipo == "espaco":
-            flow.append(Spacer(1, 18))
-        elif b.tipo == "assinatura":
-            flow += [Spacer(1, 26), Paragraph("_" * 45, _ESTILOS["centro"]),
-                     Paragraph(_negrito(b.texto), _ESTILOS["centro"])]
-        elif b.tipo == "tabela":
-            t = Table([[Paragraph(_negrito(str(c)), _ESTILOS["texto"]) for c in row] for row in b.linhas],
-                      colWidths=[9 * cm, 7 * cm])
-            t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.4, "#999999"),
-                                   ("VALIGN", (0, 0), (-1, -1), "MIDDLE")]))
-            flow += [t, Spacer(1, 8)]
-        else:
-            flow.append(Paragraph(_negrito(b.texto), _ESTILOS[b.tipo]))
-    doc.build(flow)
-    corpo.seek(0)
+def _p(texto: str, estilo: str = "celula", destaque: bool = False) -> Paragraph:
+    texto = str(texto).replace("R$ ", "R$\u00a0")  # o valor nunca quebra de linha separado do "R$"
+    return Paragraph(_negrito(texto, destaque), _estilos()[estilo])
 
-    if not TIMBRADO.exists():
-        return corpo.getvalue()
-    saida = PdfWriter()
-    for pagina in PdfReader(corpo).pages:
-        fundo = PdfReader(str(TIMBRADO)).pages[0]
-        fundo.merge_page(pagina)
-        saida.add_page(fundo)
+
+def _caixa(conteudo, fundo: str = TINTA, barra: str | None = VERMELHO, pad: float = 9) -> Table:
+    t = Table([[conteudo]], colWidths=[LARGURA])
+    estilo = [("BACKGROUND", (0, 0), (-1, -1), fundo), ("LEFTPADDING", (0, 0), (-1, -1), pad + 3),
+              ("RIGHTPADDING", (0, 0), (-1, -1), pad), ("TOPPADDING", (0, 0), (-1, -1), pad - 2),
+              ("BOTTOMPADDING", (0, 0), (-1, -1), pad)]
+    if barra:
+        estilo.append(("LINEBEFORE", (0, 0), (0, -1), 3.5, barra))
+    t.setStyle(TableStyle(estilo))
+    return t
+
+
+def _subtitulo(texto: str) -> Table:
+    t = Table([["", _p(texto.upper(), "subtitulo")]], colWidths=[0.16 * cm, LARGURA - 0.16 * cm])
+    t.setStyle(TableStyle([("BACKGROUND", (0, 0), (0, 0), VERMELHO), ("LEFTPADDING", (1, 0), (1, 0), 8),
+                           ("LEFTPADDING", (0, 0), (0, 0), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                           ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+                           ("VALIGN", (0, 0), (-1, -1), "MIDDLE")]))
+    return t
+
+
+_QUADROS = ("resumo", "passos", "destaque")
+
+
+def _tabela(b: Bloco) -> Table:
+    linhas = [list(map(str, r)) for r in b.linhas or [] if r]
+    ncol = max(len(r) for r in linhas)
+    larguras = [LARGURA * 0.62, LARGURA * 0.38] if ncol == 2 else [LARGURA / ncol] * ncol
+    cab = b.texto == "cabecalho"
+    dados = []
+    for i, r in enumerate(linhas):
+        if cab and i == 0:
+            dados.append([_p(c, "cabecalho") for c in r])
+        else:
+            dados.append([_p(c, "celula_dir" if ncol == 2 and j == 1 and len(c) < 30 else "celula")
+                          for j, c in enumerate(r + [""] * (ncol - len(r)))])
+    t = Table(dados, colWidths=larguras, repeatRows=1 if cab else 0)
+    estilo = [("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LINEBELOW", (0, 0), (-1, -1), 0.6, FIO),
+              ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+              ("ROWBACKGROUNDS", (0, 1 if cab else 0), (-1, -1), ["#FFFFFF", TINTA])]
+    if cab:
+        estilo.append(("BACKGROUND", (0, 0), (-1, 0), VERMELHO))
+    t.setStyle(TableStyle(estilo))
+    return t
+
+
+def _resumo(b: Bloco) -> Table:
+    dados = [[_p(f"**{b.texto or 'RESUMO'}**", "cabecalho"), ""]]
+    dados += [[_p(rot.upper(), "rotulo"), _p(val)] for rot, val in b.linhas or []]
+    t = Table(dados, colWidths=[LARGURA * 0.3, LARGURA * 0.7])
+    t.setStyle(TableStyle([
+        ("SPAN", (0, 0), (-1, 0)), ("BACKGROUND", (0, 0), (-1, 0), VERMELHO),
+        ("BACKGROUND", (0, 1), (-1, -1), TINTA), ("LINEBELOW", (0, 1), (-1, -2), 1.2, "#FFFFFF"),
+        ("VALIGN", (0, 1), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 7), ("LEFTPADDING", (0, 0), (-1, -1), 10),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 10), ("TOPPADDING", (0, 1), (0, -1), 8)]))
+    return t
+
+
+def _passos(b: Bloco) -> Table:
+    dados = [[_p(str(i), "numero"), _p(f"**{tit}**<br/>{desc}" if desc else f"**{tit}**")]
+             for i, (tit, desc) in enumerate(b.linhas or [], start=1)]
+    t = Table(dados, colWidths=[1.1 * cm, LARGURA - 1.1 * cm])
+    t.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (0, -1), VERMELHO), ("BACKGROUND", (1, 0), (1, -1), TINTA),
+        ("LINEBELOW", (0, 0), (-1, -2), 4, "#FFFFFF"), ("VALIGN", (0, 0), (0, -1), "MIDDLE"),
+        ("VALIGN", (1, 0), (1, -1), "MIDDLE"), ("TOPPADDING", (0, 0), (-1, -1), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8), ("LEFTPADDING", (1, 0), (1, -1), 10)]))
+    return t
+
+
+def _assinatura(texto: str) -> KeepTogether:
+    linha = Table([[""]], colWidths=[9 * cm], rowHeights=[0.2 * cm])
+    linha.setStyle(TableStyle([("LINEBELOW", (0, 0), (-1, -1), 0.8, TEXTO_COR)]))
+    return KeepTogether([Spacer(1, 30), linha, Spacer(1, 3), _p(texto, "assinatura")])
+
+
+def _flowables_do_bloco(b: Bloco) -> list:
+    if b.tipo == "espaco":
+        return [Spacer(1, 18)]
+    if b.tipo == "assinatura":
+        return [_assinatura(b.texto)]
+    if b.tipo == "tabela":
+        return [_tabela(b), Spacer(1, 10)]
+    if b.tipo == "resumo":
+        return [_resumo(b), Spacer(1, 6)]
+    if b.tipo == "passos":
+        return [_passos(b), Spacer(1, 10)]
+    if b.tipo == "destaque":
+        return [_caixa(_p(b.texto)), Spacer(1, 10)]
+    if b.tipo == "aviso":
+        return [_caixa(_p(b.texto, "aviso"), barra=None, pad=6), Spacer(1, 10)]
+    if b.tipo == "titulo":
+        return [_p(f"**{b.texto}**", "titulo")]
+    return [_p(b.texto, b.tipo if b.tipo in _estilos() else "texto", destaque=b.tipo == "texto")]
+
+
+def _flowables(blocos: list[Bloco]) -> list:
+    flow: list = []
+    secao: list | None = None  # título de seção esperando o primeiro bloco dela
+    for b in blocos:
+        if b.tipo == "subtitulo":
+            if secao:
+                flow += secao
+            secao = [Spacer(1, 10), _subtitulo(b.texto), Spacer(1, 7)]
+            continue
+        itens = _flowables_do_bloco(b)
+        if secao:  # o título da seção nunca fica sozinho no pé da página
+            flow.append(KeepTogether(secao + itens))
+            secao = None
+        elif b.tipo in _QUADROS:  # quadros pequenos não se partem entre páginas
+            flow.append(KeepTogether(itens))
+        else:
+            flow += itens
+    return flow + (secao or [])
+
+
+def _moldura(c, total: int) -> None:
+    """Cabeçalho com o logo e rodapé com os contatos do escritório, em todas as páginas."""
+    s = settings()
+    f, fb = fonte()
+    w, h = A4
+    c.saveState()
+    if LOGO.exists():
+        c.drawImage(str(LOGO), MARGEM, h - 2.35 * cm, width=5.4 * cm, height=5.4 * cm * 274 / 1100, mask="auto")
+    c.setStrokeColor(VERMELHO)
+    c.setLineWidth(1.4)
+    c.line(MARGEM, h - 2.85 * cm, w - MARGEM, h - 2.85 * cm)
+    c.setStrokeColor(FIO)
+    c.setLineWidth(0.6)
+    c.line(MARGEM, 1.9 * cm, w - MARGEM, 1.9 * cm)
+    c.setFillColor(CINZA)
+    c.setFont(f, 7.5)
+    c.drawString(MARGEM, 1.42 * cm, f"{s.escritorio_razao_social}  ·  {s.escritorio_endereco}, {s.escritorio_cidade}")
+    c.drawString(MARGEM, 1.02 * cm, s.rodape_contatos)
+    c.setFillColor(VERMELHO)
+    c.setFont(fb, 8)
+    c.drawRightString(w - MARGEM, 1.2 * cm, f"{c.getPageNumber()} / {total}")
+    c.restoreState()
+
+
+class _Paginas(rl_canvas.Canvas):
+    """Canvas que conhece o total de páginas para escrever "n / total" no rodapé."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self._estados: list[dict] = []
+
+    def showPage(self):  # noqa: N802 (nome da API do reportlab)
+        self._estados.append(dict(self.__dict__))
+        self._startPage()
+
+    def save(self):
+        total = len(self._estados)
+        for estado in self._estados:
+            self.__dict__.update(estado)
+            _moldura(self, total)
+            super().showPage()
+        super().save()
+
+
+def render_pdf(blocos: list[Bloco]) -> bytes:
     buf = io.BytesIO()
-    saida.write(buf)
+    s = settings()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=MARGEM, rightMargin=MARGEM, topMargin=3.45 * cm,
+                            bottomMargin=2.5 * cm, title=next((b.texto for b in blocos if b.tipo == "titulo"), ""),
+                            author=s.escritorio_razao_social)
+    doc.build(_flowables(blocos), canvasmaker=_Paginas)
     return buf.getvalue()
 
 
 def render_docx(blocos: list[Bloco]) -> bytes:
     import docx
     from docx.enum.text import WD_ALIGN_PARAGRAPH
-    from docx.shared import Pt
+    from docx.oxml.ns import qn
+    from docx.shared import Cm, Pt, RGBColor
 
+    vermelho = RGBColor.from_string(VERMELHO.lstrip("#"))
     d = docx.Document()
     st = d.styles["Normal"]
-    st.font.name = "Times New Roman"
+    st.font.name = "Verdana"
+    st.element.rPr.rFonts.set(qn("w:eastAsia"), "Verdana")
     st.font.size = Pt(11)
+    sec = d.sections[0]
+    sec.left_margin = sec.right_margin = Cm(2.2)
+    if LOGO.exists():
+        sec.header.paragraphs[0].add_run().add_picture(str(LOGO), width=Cm(4.8))
 
-    def add(texto: str, align=WD_ALIGN_PARAGRAPH.JUSTIFY, bold_all=False, size=None):
+    def add(texto: str, align=WD_ALIGN_PARAGRAPH.JUSTIFY, bold_all=False, size=None, cor=None, destino=None):
         texto = texto.replace("<br/>", "\n")
-        p = d.add_paragraph()
+        p = destino if destino is not None else d.add_paragraph()
         p.alignment = align
         for i, parte in enumerate(texto.split("**")):
-            r = p.add_run(parte)
-            r.bold = bold_all or bool(i % 2)
-            if size:
-                r.font.size = Pt(size)
+            for j, pedaco in enumerate(re.split(r"\*([^*\n]+)\*", parte)):
+                r = p.add_run(pedaco)
+                r.bold = bold_all or bool(i % 2)
+                r.italic = bool(j % 2)
+                if size:
+                    r.font.size = Pt(size)
+                if cor or (i == 1 and not texto.split("**")[0].strip() and align == WD_ALIGN_PARAGRAPH.JUSTIFY):
+                    r.font.color.rgb = cor or vermelho
         return p
+
+    def tabela(linhas, cab=False):
+        t = d.add_table(rows=0, cols=max(len(r) for r in linhas))
+        t.style = "Table Grid"
+        for i, row in enumerate(linhas):
+            for c, val in zip(t.add_row().cells, row):
+                c.text = ""
+                add(str(val), WD_ALIGN_PARAGRAPH.LEFT, bold_all=cab and i == 0, destino=c.paragraphs[0])
+        d.add_paragraph()
 
     for b in blocos:
         if b.tipo == "titulo":
-            add(b.texto, WD_ALIGN_PARAGRAPH.CENTER, True, 13)
+            add(b.texto, WD_ALIGN_PARAGRAPH.CENTER, True, 15, vermelho)
         elif b.tipo == "subtitulo":
-            add(b.texto, WD_ALIGN_PARAGRAPH.LEFT, True)
+            add(b.texto.upper(), WD_ALIGN_PARAGRAPH.LEFT, True, cor=vermelho)
         elif b.tipo in ("centro", "aviso"):
-            add(b.texto, WD_ALIGN_PARAGRAPH.CENTER, b.tipo == "aviso")
+            add(b.texto, WD_ALIGN_PARAGRAPH.CENTER, b.tipo == "aviso", cor=vermelho if b.tipo == "aviso" else None)
+        elif b.tipo == "pequeno":
+            add(b.texto, WD_ALIGN_PARAGRAPH.LEFT, size=8.5)
         elif b.tipo == "assinatura":
             d.add_paragraph()
             add("_" * 45, WD_ALIGN_PARAGRAPH.CENTER)
             add(b.texto, WD_ALIGN_PARAGRAPH.CENTER)
         elif b.tipo == "tabela":
-            t = d.add_table(rows=0, cols=2)
-            t.style = "Table Grid"
-            for row in b.linhas:
-                cells = t.add_row().cells
-                for c, val in zip(cells, row):
-                    c.text = str(val).replace("**", "")
+            tabela(b.linhas, b.texto == "cabecalho")
+        elif b.tipo == "resumo":
+            tabela([[f"**{b.texto or 'RESUMO'}**", ""]] + [[r.upper(), v] for r, v in b.linhas], cab=True)
+        elif b.tipo == "passos":
+            tabela([[str(i), f"**{t}**\n{x}" if x else f"**{t}**"] for i, (t, x) in enumerate(b.linhas, 1)])
+        elif b.tipo == "destaque":
+            add(b.texto, WD_ALIGN_PARAGRAPH.LEFT)
         elif b.tipo == "espaco":
             d.add_paragraph()
         else:
@@ -244,6 +481,7 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
     """final=True: versão para assinatura (sem o aviso de minuta), com o vencimento da 1ª parcela."""
     s = settings()
     fixo = s.honorarios_fixo
+    n = 1
     if c.get("forma_pagamento") == "parcelado" and (c.get("parcelas") or 0) > 1:
         n = int(c["parcelas"])
         pagamento = (f"em {n} ({_ate_mil(n)}) parcelas mensais, iguais e sucessivas de {brl(fixo / n)} "
@@ -254,9 +492,26 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
     parcelado = pagamento != "à vista"
     venc = (f"com vencimento da primeira parcela em {_v(vencimento)}" if parcelado
             else f"com vencimento em {_v(vencimento)}")
+    banco_txt = _v(banco)
+    valor_ini = f"{brl(fixo)} à vista" if not parcelado else f"{brl(fixo)} em {n}x de {brl(fixo / n)}"
+    if vencimento:
+        valor_ini += f" ({'1ª parcela' if parcelado else 'vencimento'} em {vencimento})"
     blocos = [
         Bloco("aviso", "MINUTA GERADA AUTOMATICAMENTE - REVISAR ANTES DE ENVIAR PARA ASSINATURA"),
         Bloco("titulo", "CONTRATO DE PRESTAÇÃO DE SERVIÇOS ADVOCATÍCIOS"),
+        Bloco("resumo", "RESUMO DO CONTRATO", [
+            ["O que fazemos", f"Ação revisional do seu contrato com {banco_txt}, do início ao fim, com recursos e "
+                              "negociação com o banco."],
+            ["Honorários iniciais", valor_ini],
+            ["Honorários de êxito", f"{s.honorarios_exito_pct:g}% sobre a economia obtida: a dívida de hoje "
+                                    f"({brl(valor_divida)}) menos o valor pago ao final. Sem economia, não há êxito."],
+            ["Custas do processo", "Pedimos a justiça gratuita. Você só paga custas se o pedido for negado."],
+            ["Acordo direto", "Se você fizer acordo com o banco ou desistir, os honorários continuam devidos."],
+            ["Atraso", "Multa de 10%, juros de 1% ao mês e correção pelo IPCA."],
+            ["Cancelamento", "Por escrito, com 30 dias de aviso. Os valores combinados continuam devidos."],
+            ["Resultado", "O advogado trabalha com toda a diligência, mas nenhum advogado pode garantir resultado."],
+        ]),
+        Bloco("pequeno", "Este resumo facilita a leitura. Em caso de dúvida, valem as cláusulas abaixo."),
         Bloco("texto", f"**CONTRATANTE:** {_qualif_cliente(c)}."),
         Bloco("texto", f"**CONTRATADO:** {_qualif_escritorio()}."),
         Bloco("texto", "As partes acima identificadas têm, entre si, justo e acertado o presente Contrato de "
@@ -466,13 +721,14 @@ def analise_para_lead(lead: dict, analise: dict) -> list[Bloco] | None:
     if not (taxa or tab):
         return None
     nome = _limpo((lead.get("contratante") or {}).get("nome_completo") or lead.get("nome"))
-    s = settings()
     blocos = [Bloco("titulo", "ANÁLISE PRELIMINAR DO SEU CONTRATO")]
     if nome:
-        blocos.append(Bloco("centro", f"Preparada para {nome}"))
+        blocos.append(Bloco("centro", f"Preparada para **{nome}**"))
     docs = "; ".join(_limpo(d) for d in analise.get("documentos_analisados") or [])
-    blocos.append(Bloco("texto", f"Analisamos os documentos que você nos enviou{f' ({docs})' if docs else ''} e "
-                                 "separamos abaixo os pontos que chamaram a atenção."))
+    blocos.append(Bloco("texto", "Analisamos os documentos que você nos enviou e separamos abaixo os pontos que "
+                                 "chamaram a atenção."))
+    if docs:
+        blocos.append(Bloco("pequeno", f"Documentos analisados: {docs}."))
     if taxa:
         blocos += [Bloco("subtitulo", "Taxa de juros"), Bloco("texto", taxa)]
     if tab:
@@ -484,7 +740,62 @@ def analise_para_lead(lead: dict, analise: dict) -> list[Bloco] | None:
                        "todo: antes e, se for necessário entrar com o processo, também durante ele."),
         Bloco("texto", "Esta é uma análise preliminar, feita a partir dos documentos enviados, e não representa "
                        "garantia de resultado."),
-        Bloco("centro", f"{s.nome_escritorio}"),
+    ]
+    return blocos
+
+
+# ---------------------------------------------------------------- proposta
+def proposta(lead: dict, valor_divida: float | None) -> list[Bloco]:
+    """Proposta de honorários em visual law. Valores vêm só da configuração; nada é estimado pela IA."""
+    s = settings()
+    fixo, n = s.honorarios_fixo, max(1, s.honorarios_parcelas_max)
+    nome = _limpo((lead.get("contratante") or {}).get("nome_completo") or lead.get("nome"))
+    banco = _limpo(lead.get("banco")).rstrip(".") or "o banco"
+    caso = [[rot, val] for rot, val in (
+        ("Banco", _limpo(lead.get("banco"))),
+        ("Tipo de contrato", MODALIDADES.get(lead.get("modalidade") or "", _limpo(lead.get("modalidade")))),
+        ("Dívida atual informada", brl(valor_divida) if valor_divida else ""),
+    ) if val]
+    blocos = [Bloco("titulo", "PROPOSTA DE HONORÁRIOS"),
+              Bloco("centro", f"{f'Preparada para **{nome}**  ·  ' if nome else ''}{data_extenso()}")]
+    if caso:
+        blocos += [Bloco("subtitulo", "Seu caso"), Bloco("tabela", linhas=caso)]
+    if (t := _linha_taxa(lead)):
+        blocos.append(Bloco("destaque", t))
+    exito_parc = (f", que também pode ser parcelado em até {s.exito_parcelas_max}x" if s.exito_parcelas_max > 1
+                  else ", que também pode ser parcelado")
+    blocos += [
+        Bloco("subtitulo", "O que o escritório faz por você"),
+        Bloco("passos", linhas=[
+            ["Análise completa", "Conferimos juros, tarifas e seguros do contrato, com cálculo comparado à taxa "
+                                 "média do Banco Central."],
+            ["Ação revisional", f"Entramos com a ação para revisar o seu contrato com {banco}."],
+            ["Negociação", "Negociamos com o banco antes e durante o processo, buscando o melhor acordo para você."],
+            ["Acompanhamento até o fim", "Audiências, recursos e notícias do caso por aqui mesmo, no WhatsApp."],
+        ]),
+        Bloco("subtitulo", "Investimento"),
+        Bloco("resumo", "HONORÁRIOS", [
+            ["Iniciais", f"**{brl(fixo)}** à vista ou em até **{n}x de {brl(fixo / n)}**"
+                         if n > 1 else f"**{brl(fixo)}** à vista"],
+            ["De êxito", f"**{s.honorarios_exito_pct:g}% sobre a economia** que o caso gerar{exito_parc}. "
+                         "Sem economia, não há êxito."],
+            ["Custas", "Pedimos a justiça gratuita. Custas só se o pedido for negado."],
+        ]),
+        Bloco("destaque", "**Como se calcula a economia:** é o valor que o banco cobra hoje menos o valor que você "
+                          "efetivamente pagar ao final, por acordo ou por decisão judicial. *Exemplo hipotético, só "
+                          "para entender a conta:* se o banco cobra R$ 50.000,00 e ao final o valor a pagar fica em "
+                          "R$ 20.000,00, a economia é de R$ 30.000,00 e o êxito, de R$ 6.000,00."),
+        Bloco("subtitulo", "Próximos passos"),
+        Bloco("passos", linhas=[
+            ["Você aceita a proposta", "É só responder aqui no WhatsApp."],
+            ["Assina o contrato pelo celular", "Assinatura eletrônica, em poucos minutos."],
+            ["Faz o pagamento", "Pix, boleto ou cartão de crédito."],
+            ["Envia os documentos", "E o escritório começa o seu caso."],
+        ]),
+        Bloco("pequeno", f"Proposta válida por {s.validade_proposta_dias} dias. A advocacia é atividade de meio: o "
+                         "escritório se compromete com um trabalho diligente, sem garantia de resultado. "
+                         f"{s.escritorio_razao_social}, sociedade de advogados inscrita na OAB/SP sob o nº "
+                         f"{s.escritorio_registro_oab}, CNPJ {s.escritorio_cnpj}."),
     ]
     return blocos
 

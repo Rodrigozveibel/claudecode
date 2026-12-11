@@ -82,3 +82,38 @@ def test_sem_valor_da_divida_pede_o_valor_antes(monkeypatch, tmp_path):
     log = _mocks(monkeypatch)
     r = _rodar("l4", None)
     assert r["enviado_ao_lead"] is False and log["lead"] == [] and "registrar_analise de novo" in r["instrucao"]
+
+
+def test_proposta_em_pdf_vai_uma_vez_e_nao_para_cliente(monkeypatch, tmp_path):
+    from app import agent
+    _cfg(monkeypatch, tmp_path)
+    log = _mocks(monkeypatch)
+    db.salvar_lead("p1", {"nome": "Joana Teste", "banco": "Banco X", "valor_divida_atual": 25_000}, None, None)
+    ctx = agent.Contexto(contact_id="p1")
+    r = json.loads(asyncio.run(agent.executar_tool(ctx, "calcular_honorarios", {"valor_divida": 25_000})))
+    assert r["proposta_pdf_enviada"] and "NÃO repita o PDF" in r["instrucao"]
+    nome, pdf = log["lead"][0]
+    texto = _texto(pdf)
+    assert nome == "proposta-joana.pdf" and "PROPOSTA DE HONORÁRIOS" in texto and "R$ 1.970,00" in texto
+    assert "garantia de resultado" in texto
+    asyncio.run(agent.executar_tool(ctx, "calcular_honorarios", {"valor_divida": 25_000}))
+    assert len(log["lead"]) == 1  # não manda de novo na mesma hora
+
+    db.salvar_lead("p2", {"nome": "Cliente Antigo", "_perfil": "cliente", "valor_divida_atual": 25_000}, None, None)
+    asyncio.run(agent.executar_tool(agent.Contexto(contact_id="p2"), "calcular_honorarios", {"valor_divida": 25_000}))
+    assert len(log["lead"]) == 1
+
+
+def test_contrato_tem_resumo_visual_law_e_verdana():
+    c = {"nome_completo": "Joana Teste", "forma_pagamento": "parcelado", "parcelas": 10}
+    blocos = documentos.contrato(c, "Banco Pan S.A.", 25_000, "15/01/2027", final=True)
+    resumo = next(b for b in blocos if b.tipo == "resumo")
+    linhas = dict(resumo.linhas)
+    assert "10x de R$ 197,00" in linhas["Honorários iniciais"] and "15/01/2027" in linhas["Honorários iniciais"]
+    assert "Banco Pan S.A.," in linhas["O que fazemos"]
+    assert "garantir resultado" in linhas["Resultado"]
+    pdf = documentos.render_pdf(blocos)
+    fontes = {str(f.get_object().get("/BaseFont")) for p in PdfReader(io.BytesIO(pdf)).pages
+              for f in (p["/Resources"].get("/Font") or {}).values()}
+    assert any(documentos.fonte()[0] in f for f in fontes)
+    assert documentos.render_docx(blocos)[:2] == b"PK"
