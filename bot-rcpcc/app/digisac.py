@@ -162,6 +162,18 @@ async def baixar_arquivo(msg: dict, tentativas: int = 6) -> tuple[bytes, str] | 
     return r.content, mime
 
 
+async def listar_mensagens(contact_id: str, n: int = 10) -> list[dict] | dict:
+    """Últimas mensagens do contato, da mais nova para a mais antiga (diagnóstico)."""
+    params = {"where[contactId]": contact_id, "order[0][0]": "timestamp", "order[0][1]": "DESC",
+              "perPage": n, "include": "file"}
+    async with _client() as c:
+        r = await c.get("/messages", params=params)
+    if r.status_code != 200:
+        return {"erro": f"HTTP {r.status_code}", "corpo": r.text[:300]}
+    d = r.json()
+    return d.get("data", d) if isinstance(d, dict) else d
+
+
 async def transferir_ticket(contact_id: str, comentario: str, departamento_id: str | None = None) -> None:
     s = settings()
     payload = {"comments": comentario}

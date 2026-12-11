@@ -133,6 +133,27 @@ async def debug_contato(secret: str = "", contact_id: str = ""):
             "nomes": {k: c.get(k) for k in ("name", "internalName", "alternativeName")}}
 
 
+def _resumir_json(x, prof: int = 0):
+    if isinstance(x, dict):
+        return {k: _resumir_json(v, prof + 1) for k, v in x.items()} if prof < 6 else "{...}"
+    if isinstance(x, list):
+        return [_resumir_json(v, prof + 1) for v in x[:5]] if prof < 6 else "[...]"
+    if isinstance(x, str) and len(x) > 160:
+        return x[:160] + "..."
+    return x
+
+
+@app.get("/debug-mensagens")
+async def debug_mensagens(secret: str = "", contact_id: str = "", n: int = 6):
+    """Estrutura das últimas mensagens de um contato no Digisac (textos cortados), para ajustar a leitura."""
+    if secret != settings().webhook_secret or not contact_id:
+        raise HTTPException(403)
+    msgs = await digisac.listar_mensagens(contact_id, max(1, min(n, 20)))
+    if isinstance(msgs, dict):
+        return msgs
+    return [_resumir_json(m) for m in msgs]
+
+
 @app.post("/clientes")
 async def cadastrar_clientes(request: Request, secret: str = ""):
     """Recebe o cadastro {"pessoas_juridicas": [...], "pessoas_fisicas": [...], "fichas": [...]} e SUBSTITUI o
