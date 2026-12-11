@@ -36,17 +36,17 @@ MENSAGENS: dict[str, list[tuple[str, str | None]]] = {
          "do seu contrato, é só mandar uma mensagem que eu continuo de onde paramos. Fico à disposição!", None),
     ],
     "reuniao": [
-        ("Oi{nome}! Conseguiu ver minha mensagem sobre a reunião online com o Dr. Rodrigo? É gratuita e "
+        ("Oi{nome}! Conseguiu ver minha mensagem sobre a reunião online com o advogado? É gratuita e "
          "rapidinha. Qual dia e turno ficam melhores para você?", None),
-        ("Bom dia{nome}! Ainda dá para marcar a sua reunião online e gratuita com o Dr. Rodrigo nos próximos "
+        ("Bom dia{nome}! Ainda dá para marcar a sua reunião online e gratuita com o advogado nos próximos "
          "dias. Prefere de manhã ou à tarde?", None),
-        ("Oi{nome}! Na reunião o Dr. Rodrigo mostra o que pode ser questionado no seu contrato e explica os "
+        ("Oi{nome}! Na reunião o advogado mostra o que pode ser questionado no seu contrato e explica os "
          "caminhos, inclusive a negociação com o banco. É pelo celular mesmo, uns 30 minutos. Quer que eu "
          "reserve um horário? Se preferir que eu não envie mais mensagens, é só me avisar.", None),
-        ("Oi{nome}, tudo bem? Os juros e encargos continuam correndo todo mês, então vale o Dr. Rodrigo olhar o "
+        ("Oi{nome}, tudo bem? Os juros e encargos continuam correndo todo mês, então vale o advogado olhar o "
          "seu caso o quanto antes. Me diz um dia bom para a reunião que eu reservo.", None),
         ("Oi{nome}! Como não tive retorno, vou encerrar o seu atendimento por aqui. Se quiser marcar a reunião "
-         "com o Dr. Rodrigo, é só mandar uma mensagem. Fico à disposição!", None),
+         "com o advogado, é só mandar uma mensagem. Fico à disposição!", None),
     ],
     "oferta": [
         ("Oi{nome}! Conseguiu ver a proposta? Se ficou alguma dúvida sobre os valores ou sobre como funciona, "
@@ -59,7 +59,7 @@ MENSAGENS: dict[str, list[tuple[str, str | None]]] = {
          "começar? Se preferir que eu não envie mais mensagens, é só me avisar.", None),
         ("Oi{nome}, coloco nossa equipe novamente à disposição para esclarecer dúvidas sobre a revisão dos seus "
          "contratos e sobre o nosso formato de trabalho. Para conhecer um pouco mais o escritório, este é o "
-         "Instagram do Dr. Rodrigo: https://www.instagram.com/rodrigozveibeladvogado/", "apresentacao"),
+         "nosso Instagram: https://www.instagram.com/rodrigozveibeladvogado/", "apresentacao"),
         ("Oi{nome}! Como não tive retorno, vou encerrar o seu atendimento por aqui. Se quiser retomar a revisão "
          "do seu contrato, é só mandar uma mensagem que eu continuo de onde paramos. Fico à disposição!", None),
     ],

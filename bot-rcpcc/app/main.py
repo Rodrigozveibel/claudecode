@@ -607,7 +607,7 @@ async def _loop_lembrete_reuniao():
                 nome = f", {nome}" if nome else ""
                 if r["reuniao_avisos"] == 0 and ini - agora <= 2 * 3600 and ini - agora > 15 * 60:
                     await _enviar_ou_alertar(r, f"Oi{nome}! Passando para lembrar da nossa reunião online hoje às "
-                                             f"{hora} com o Dr. Rodrigo. Está confirmado?", hora)
+                                             f"{hora} com o advogado. Está confirmado?", hora)
                     db.salvar_conversa(r["contact_id"], reuniao_avisos=1)
                 elif ini - agora <= 15 * 60:
                     link = s.link_reuniao_online or "(a equipe envia o link em instantes)"

@@ -45,13 +45,15 @@ class Settings(BaseSettings):
     nome_escritorio: str = "R Zveibel Advogados"
     nome_advogado: str = "Dr. Rodrigo Zveibel Gonçalves (OAB/SP 347.600)"
     nome_assistente: str = "Dani"
+    # quem a Dani apresenta como responsável pela área de cobrança (nas outras áreas: "um advogado da área")
+    responsavel_cobranca: str = "Regiane"
 
     # ===== Honorários e regra de fechamento =====
     honorarios_fixo: float = 1970.0           # honorário inicial fixo (0 = robô não cita valores)
     honorarios_parcelas_max: int = 10         # inicial parcelável em até N vezes
     honorarios_exito_pct: float = 20.0        # % sobre a economia gerada
     exito_parcelas_max: int = 0               # 0 = "parcelável, condições combinadas"
-    # dívidas acima deste valor não fecham no WhatsApp: vão para reunião online gratuita
+    # dívidas acima deste valor não fecham no WhatsApp: passam para um advogado da área bancária
     limite_fechamento_whatsapp: float = 30000.0
     # casos abaixo deste valor não seguem: nem proposta, nem reunião, nem encaminhamento comercial
     valor_minimo_caso: float = 20000.0

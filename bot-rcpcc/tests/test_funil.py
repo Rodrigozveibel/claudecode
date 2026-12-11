@@ -19,16 +19,17 @@ def test_honorarios_desligado_nao_cita_valor(monkeypatch, tmp_path):
 def test_proposta_ate_30_mil(monkeypatch, tmp_path):
     _cfg(monkeypatch, tmp_path)
     r = honorarios.calcular(25_000)
-    assert r["levar_para_reuniao"] is False
+    assert r["transferir_para_advogado"] is False
     assert r["inicial"]["valor"] == 1970 and r["inicial"]["valor_parcela_fmt"] == "R$ 197,00"
     assert r["exito"]["pct_sobre_economia"] == 20 and "parcelado" in r["exito"]["parcelamento"]
 
 
-def test_acima_de_30_mil_vai_para_reuniao_sem_valores(monkeypatch, tmp_path):
+def test_acima_de_30_mil_vai_para_advogado_da_area_sem_valores(monkeypatch, tmp_path):
     _cfg(monkeypatch, tmp_path)
     r = honorarios.calcular(30_000.01)
-    assert r["levar_para_reuniao"] is True and "inicial" not in r
-    assert honorarios.calcular(30_000)["levar_para_reuniao"] is False
+    assert r["transferir_para_advogado"] is True and "inicial" not in r
+    assert "área bancária" in r["instrucao"] and "transferir_humano" in r["instrucao"]
+    assert honorarios.calcular(30_000)["transferir_para_advogado"] is False
 
 
 def test_ferramenta_usa_maior_divida_conhecida(monkeypatch, tmp_path):
@@ -37,7 +38,7 @@ def test_ferramenta_usa_maior_divida_conhecida(monkeypatch, tmp_path):
     db.salvar_lead("big", {"valor_divida_atual": 80_000}, None, None)
     ctx = agent.Contexto(contact_id="big")
     r = json.loads(asyncio.run(agent.executar_tool(ctx, "calcular_honorarios", {"valor_divida": 10_000})))
-    assert r["levar_para_reuniao"] is True and ctx.status_novo == "reuniao"
+    assert r["transferir_para_advogado"] is True and ctx.status_novo is None
 
 
 def test_cpf():

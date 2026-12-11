@@ -1,7 +1,7 @@
 """Proposta de honorários calculada em código. A IA só apresenta; nunca inventa valor.
 
 Modelo do escritório: honorário inicial FIXO (parcelável) + êxito de X% sobre a economia gerada (parcelável).
-Dívidas acima do limite não recebem proposta pelo WhatsApp: vão para reunião online com o advogado.
+Dívidas acima do limite não recebem proposta pelo WhatsApp: a conversa passa para um advogado da área bancária.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ def abaixo_do_minimo(valor_divida: float | None) -> bool:
     return bool(valor_divida) and valor_divida < settings().valor_minimo_caso
 
 
-def vai_para_reuniao(valor_divida: float | None) -> bool:
+def acima_do_limite(valor_divida: float | None) -> bool:
     return bool(valor_divida) and valor_divida > settings().limite_fechamento_whatsapp
 
 
@@ -28,11 +28,15 @@ def _brl(v: float) -> str:
 
 def calcular(valor_divida: float) -> dict:
     s = settings()
-    if vai_para_reuniao(valor_divida):
-        return {"levar_para_reuniao": True,
-                "instrucao": f"Dívida acima de {_brl(s.limite_fechamento_whatsapp)}: NÃO apresente valores. Diga "
-                             "que, pelo tamanho e importância do caso, o Dr. analisa pessoalmente numa reunião "
-                             "online gratuita, e agende com consultar_horarios/agendar_reuniao."}
+    if acima_do_limite(valor_divida):
+        return {"transferir_para_advogado": True,
+                "instrucao": f"Dívida acima de {_brl(s.limite_fechamento_whatsapp)}: NÃO apresente valores nem "
+                             "marque reunião. Diga que, pelo tamanho e pela importância do caso, ele vai ser "
+                             "conduzido por um advogado da nossa área bancária, que continua com ele aqui mesmo no "
+                             "WhatsApp. Confirme o melhor horário para contato e chame transferir_humano (categoria "
+                             f"comercial, motivo 'dívida acima de {_brl(s.limite_fechamento_whatsapp)}') com um "
+                             "resumo completo: banco, tipo de contrato, valor, se está em dia, urgências, quem decide "
+                             "e o horário preferido."}
     if not configurado():
         return {"configurado": False,
                 "instrucao": "Honorários não configurados. Não cite valores: chame transferir_humano com motivo "
@@ -42,7 +46,7 @@ def calcular(valor_divida: float) -> dict:
                   else "também pode ser parcelado, em condições combinadas quando o resultado vier")
     return {
         "configurado": True,
-        "levar_para_reuniao": False,
+        "transferir_para_advogado": False,
         "inicial": {"valor": s.honorarios_fixo, "valor_fmt": _brl(s.honorarios_fixo),
                     "parcelas_max": n, "valor_parcela_fmt": _brl(s.honorarios_fixo / n)},
         "exito": {"pct_sobre_economia": s.honorarios_exito_pct, "parcelamento": exito_parc,

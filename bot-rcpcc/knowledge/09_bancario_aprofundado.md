@@ -1,4 +1,4 @@
-# Bancário aprofundado (material de estudo do Dr. Rodrigo, adaptado às regras do escritório)
+# Bancário aprofundado (material de estudo do escritório, adaptado às regras da Dani)
 
 Use para entender melhor o lead, responder dúvidas com segurança e explicar a clientes como o trabalho anda.
 Prevalecem sempre as regras inegociáveis do prompt e os valores de `calcular_honorarios`.

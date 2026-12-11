@@ -116,7 +116,7 @@ TOOLS = [
             }),
     _strict("calcular_honorarios",
             "Calcula a proposta de honorários a partir da dívida total. Use SÓ na etapa de oferta. Se a dívida "
-            "passar do limite, devolve levar_para_reuniao=true e não traz valores.",
+            "passar do limite, devolve transferir_para_advogado=true e não traz valores.",
             {"valor_divida": {"type": "number", "description": "Dívida total atual em R$"}}),
     _strict("enviar_material",
             "Envia ao lead um material do escritório: decisao (decisão judicial semelhante, anonimizada), "
@@ -202,6 +202,29 @@ class Contexto:
     service_id: str | None = None
     status_novo: str | None = None
     eventos: list[str] = field(default_factory=list)
+
+
+def _quem_continua(lead: dict, area: str | None = None) -> str:
+    """Como a Dani apresenta quem assume a conversa. Nunca cita nome de advogado."""
+    area = area or lead.get("area")
+    if lead.get("_perfil") == "cliente":
+        return "a nossa equipe"
+    if area == "cobranca":
+        return f"a {settings().responsavel_cobranca}, responsável pela nossa área de cobrança"
+    if area == "imobiliario":
+        return "um advogado da nossa área imobiliária"
+    bancario = any(lead.get(k) for k in ("banco", "valor_divida_atual", "modalidade", "tipos_contrato"))
+    if area == "bancario" or (area is None and bancario):
+        return "um advogado da nossa área bancária"
+    return "a nossa equipe"
+
+
+def _instrucao_quem_continua(ctx: "Contexto", area: str | None = None) -> str:
+    s = settings()
+    quem = _quem_continua(db.get_lead(ctx.contact_id), area)
+    return (f"Diga que {quem} vai continuar o atendimento aqui mesmo pelo WhatsApp. Não cite nome de advogado. "
+            f"Fora do horário comercial (segunda a sexta, {s.horario_inicio}h às {s.horario_fim}h; veja "
+            "[recebido em ...]), diga que o retorno é no próximo dia útil.")
 
 
 async def _avisar_advogado(ctx: Contexto, titulo: str, corpo: str) -> None:
@@ -355,9 +378,7 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
             lead = db.get_lead(ctx.contact_id)
             divida = max(args["valor_divida"] or 0, lead.get("valor_divida_atual") or 0)
             r = honorarios.calcular(divida)
-            if r.get("levar_para_reuniao"):
-                ctx.status_novo = "reuniao"
-            elif r.get("configurado"):
+            if r.get("configurado"):
                 ctx.status_novo = "oferta"
                 lead = db.get_lead(ctx.contact_id)
                 lead["proposta"] = r
@@ -381,9 +402,10 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
             if (barrado := _barrar_minimo(_divida(ctx, args.get("valor_divida")))):
                 return barrado
             divida_lead = max(args.get("valor_divida") or 0, db.get_lead(ctx.contact_id).get("valor_divida_atual") or 0)
-            if honorarios.vai_para_reuniao(divida_lead):
-                return json.dumps({"ok": False, "erro": "Dívida acima do limite: este caso fecha na reunião com o "
-                                   "advogado. Ofereça/agende a reunião online gratuita."})
+            if honorarios.acima_do_limite(divida_lead):
+                return json.dumps({"ok": False, "erro": "Dívida acima do limite: este caso não fecha pelo WhatsApp. "
+                                   "Diga que um advogado da nossa área bancária vai conduzir e chame "
+                                   "transferir_humano (categoria comercial)."})
             if not honorarios.cpf_valido(args["cpf"]):
                 return json.dumps({"ok": False, "erro": "CPF inválido. Peça para o lead conferir e reenviar."})
             lead = db.get_lead(ctx.contact_id)
@@ -420,7 +442,7 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                 or s.digisac_departamento_atendimento_id or None
             rotulo = {"cobranca": "Cobrança", "imobiliario": "Imobiliário"}.get(area, "Atendimento")
             await digisac.transferir_ticket(ctx.contact_id, f"{rotulo} (Dani): {args['resumo']}", depto)
-            return json.dumps({"ok": True})
+            return json.dumps({"ok": True, "instrucao": _instrucao_quem_continua(ctx, area)}, ensure_ascii=False)
 
         if nome == "registrar_caso":
             lead = db.get_lead(ctx.contact_id)
@@ -459,7 +481,7 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                 "Movimentações do tribunal: diga que é o registro público do processo e traduza o termo técnico "
                 "(ex.: 'conclusos' = o processo está com o juiz para analisar). Se houver decisão, sentença, "
                 "acórdão, liminar, audiência, intimação ou prazo: informe o fato e a data SEM interpretar se é bom "
-                "ou ruim, diga que o Dr. Rodrigo vai explicar e chame `transferir_humano`. Processo com 'erro': "
+                "ou ruim, diga que o advogado responsável pelo caso vai explicar e chame `transferir_humano`. Processo com 'erro': "
                 "diga que a consulta ao tribunal não respondeu agora e que a equipe confirma. Nunca invente "
                 "andamento e nunca preveja prazo ou resultado.")}, ensure_ascii=False)
 
@@ -470,7 +492,8 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
             titulo = "URGENTE - " if args["urgente"] else ""
             await _avisar_advogado(ctx, f"{titulo}Transferência para humano", f"{args['motivo']}\n{args['resumo_caso']}")
             await digisac.transferir_ticket(ctx.contact_id, f"{titulo}{args['motivo']}: {args['resumo_caso']}")
-            return json.dumps({"ok": True, "instrucao": "Avise que um membro da equipe vai continuar o atendimento."})
+            area = "bancario" if args["categoria"] in ("comercial", "urgente") else None
+            return json.dumps({"ok": True, "instrucao": _instrucao_quem_continua(ctx, area)}, ensure_ascii=False)
 
         if nome == "encerrar_atendimento":
             if args.get("email_newsletter"):

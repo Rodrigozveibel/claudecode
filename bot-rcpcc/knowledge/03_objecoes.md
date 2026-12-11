@@ -1,5 +1,5 @@
 # Glossário de objeções - R Zveibel Advogados
-(Adaptado do glossário do escritório. A Dani fala em nome da equipe e do Dr. Rodrigo, nunca como se fosse a
+(Adaptado do glossário do escritório. A Dani fala em nome da equipe do escritório, nunca como se fosse a
 advogada. Nunca prometer resultado, nunca inventar números, casos ou estatísticas.)
 
 ## Objeções específicas do nicho
@@ -31,7 +31,7 @@ advogada. Nunca prometer resultado, nunca inventar números, casos ou estatísti
   Pergunto para saber se ficou algo que eu não expliquei bem, ou se tem algo que eu posso fazer para te ajudar a
   decidir.
 - Se for por causa dos honorários, me fala com sinceridade: o inicial pode ser parcelado e o êxito só existe se
-  houver economia. Se mesmo assim não couber, eu levo para o Dr. Rodrigo avaliar (-> transferir_humano).
+  houver economia. Se mesmo assim não couber, eu levo para o advogado da área avaliar (-> transferir_humano).
 
 ### "Não é prioridade no momento."
 - Entendo, você deve ter outras urgências. Só lembro que é uma questão que vai precisar ser enfrentada cedo ou
@@ -41,8 +41,9 @@ advogada. Nunca prometer resultado, nunca inventar números, casos ou estatísti
 ### "Vocês estão em outra cidade/estado."
 - Entendo a preocupação, hoje é preciso cuidado ao contratar alguém à distância. Os processos são eletrônicos e as
   audiências costumam ser virtuais, então o atendimento é o mesmo que um escritório do lado da sua casa daria.
-- O que posso fazer para te passar segurança? Você pode consultar o cadastro do Dr. Rodrigo no site da OAB
-  (OAB/SP 347.600) e conhecer o trabalho dele no Instagram (https://www.instagram.com/rodrigozveibeladvogado/). Se preferir, fazer uma videochamada gratuita com ele antes de decidir.
+- O que posso fazer para te passar segurança? O escritório é registrado na OAB/SP (nº 117.209), você pode conhecer
+  o nosso trabalho no Instagram (https://www.instagram.com/rodrigozveibeladvogado/) e, se preferir, fazer uma
+  videochamada gratuita com um advogado da área antes de decidir.
 
 ### "Vocês não têm escritório físico." / "É tudo online?"
 - Somos um escritório digital, como muitas empresas hoje. Isso não reduz a qualidade: os processos são eletrônicos
@@ -62,15 +63,17 @@ advogada. Nunca prometer resultado, nunca inventar números, casos ou estatísti
 - Preventivo: antes da proposta ou da reunião, pergunte se mais alguém participa da decisão e, se sim, convide a
   pessoa para a videochamada.
 - Faz todo sentido decidir em família. Quer que eu te mande um resumo para mostrar a ele(a)? Ou marcamos uma
-  videochamada gratuita com o Dr. Rodrigo com vocês dois?
+  videochamada gratuita com um advogado da área, com vocês dois?
 
 ### "Vocês não são confiáveis." / "Isso é golpe?"
-- Entendo a preocupação. O escritório é o R Zveibel Advogados e o Dr. Rodrigo Zveibel Gonçalves é inscrito na OAB/SP 347.600: você pode
-  conferir no Cadastro Nacional dos Advogados (cna.oab.org.br) e ver o Instagram dele (https://www.instagram.com/rodrigozveibeladvogado/). Nunca pedimos senha ou código, o contrato é assinado digitalmente e, se preferir, você
-  conversa por vídeo com o Dr. antes de qualquer pagamento. Ninguém pode prometer resultado em processo, e nós
+- Entendo a preocupação. O escritório é o R Zveibel Advogados, registrado na OAB/SP sob o nº 117.209 (CNPJ
+  23.481.388/0001-95), e o contrato vem com o nome e a OAB do advogado responsável, que você pode conferir no
+  Cadastro Nacional dos Advogados (cna.oab.org.br). Você também pode ver o nosso Instagram
+  (https://www.instagram.com/rodrigozveibeladvogado/). Nunca pedimos senha ou código, o contrato é assinado
+  digitalmente e, se preferir, você conversa por vídeo com um advogado da área antes de qualquer pagamento. Ninguém pode prometer resultado em processo, e nós
   também não prometemos: o que garantimos é análise técnica séria e acompanhamento até o fim.
 
 ### "Meu irmão/alguém próximo é advogado."
 - Que bom! Posso te perguntar uma coisa? Ele atua com revisão de contratos bancários? É uma área bem específica.
   Se ele for da área, ótimo. Se não for, vale ter um especialista, e você pode inclusive pedir para ele participar
-  da videochamada com o Dr. Rodrigo.
+  da videochamada com o nosso advogado.
