@@ -1,0 +1,311 @@
+"""Do "Vamos começar?" à assinatura: aprovação do advogado com um toque e envio pelo ZapSign.
+
+1. Lead aceita e a Dani registra o fechamento: as minutas vão ao WhatsApp do advogado junto com um link de aprovação.
+2. O link abre uma página com os dados do contrato (editáveis) e o vencimento da 1ª parcela. Abrir não muda nada
+   (o WhatsApp abre links para gerar a prévia); só o botão "Aprovar e enviar" envia.
+3. Aprovado: o contrato e a procuração finais vão para o ZapSign e a Dani manda o link de assinatura ao cliente.
+4. Um laço confere de tempos em tempos se o cliente assinou e avisa o advogado (emitir a cobrança) e o cliente.
+"""
+from __future__ import annotations
+
+import html
+import json
+import logging
+import os
+import secrets
+import time
+from datetime import date, datetime, timedelta
+from urllib.parse import parse_qs
+from zoneinfo import ZoneInfo
+
+from . import db, digisac, documentos, honorarios, zapsign
+from .config import settings
+
+log = logging.getLogger("assinatura")
+
+VALIDADE = 7 * 24 * 3600          # link de aprovação vale 7 dias
+ACOMPANHAR = 30 * 24 * 3600       # confere a assinatura por até 30 dias
+CAMPOS = [("nome_completo", "Nome completo"), ("cpf", "CPF"), ("rg", "RG"), ("nacionalidade", "Nacionalidade"),
+          ("estado_civil", "Estado civil"), ("profissao", "Profissão"), ("endereco_com_cep", "Endereço com CEP"),
+          ("email", "E-mail"), ("banco", "Banco ou financeira (parte contrária)"),
+          ("valor_divida", "Dívida atual (R$)")]
+
+
+# ------------------------------------------------------------------ registro
+def _carregar(token: str) -> dict | None:
+    bruto = db.kv_get(f"aprov:{token}")
+    return json.loads(bruto) if bruto else None
+
+
+def _salvar(token: str, dados: dict) -> None:
+    db.kv_set(f"aprov:{token}", json.dumps(dados, ensure_ascii=False))
+
+
+def _acompanhando() -> list[str]:
+    return json.loads(db.kv_get("zapsign_envios") or "[]")
+
+
+def criar_aprovacao(cid: str) -> str:
+    """Novo link de aprovação; o anterior deste cliente, se ainda pendente, deixa de valer (evita envio duplo)."""
+    if (anterior := db.kv_get(f"aprov_cid:{cid}")) and (a := _carregar(anterior)) and a["status"] == "pendente":
+        a["status"] = "substituido"
+        _salvar(anterior, a)
+    token = secrets.token_urlsafe(24)
+    _salvar(token, {"cid": cid, "criado": time.time(), "status": "pendente"})
+    db.kv_set(f"aprov_cid:{cid}", token)
+    return token
+
+
+def link(token: str) -> str:
+    s = settings()
+    base = s.url_publica or (f"https://{os.environ['RAILWAY_PUBLIC_DOMAIN']}"
+                             if os.environ.get("RAILWAY_PUBLIC_DOMAIN") else "")
+    return f"{base.rstrip('/')}/aprovar/{token}"
+
+
+# ------------------------------------------------------------------ dados do formulário
+def _brl_para_float(t: str) -> float | None:
+    t = (t or "").replace("R$", "").replace(" ", "")
+    if "," in t:
+        t = t.replace(".", "").replace(",", ".")
+    try:
+        return float(t) if t else None
+    except ValueError:
+        return None
+
+
+def valores_iniciais(cid: str) -> dict:
+    lead = db.get_lead(cid)
+    c = lead.get("contratante") or {}
+    s = settings()
+    divida = c.get("valor_divida") or lead.get("valor_divida_atual")
+    v = {k: c.get(k) or "" for k, _ in CAMPOS}
+    v.update(nacionalidade=c.get("nacionalidade") or "brasileiro(a)", banco=lead.get("banco") or c.get("banco") or "",
+             valor_divida=(f"{divida:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") if divida else ""),
+             forma_pagamento=c.get("forma_pagamento") or "parcelado",
+             parcelas=str(c.get("parcelas") or s.honorarios_parcelas_max),
+             vencimento=(datetime.now(ZoneInfo(s.fuso)).date() + timedelta(days=s.vencimento_dias)).isoformat())
+    return v
+
+
+def ler_formulario(corpo: bytes) -> dict:
+    q = parse_qs(corpo.decode("utf-8", "replace"), keep_blank_values=True)
+    return {k: (q.get(k) or [""])[0].strip() for k, _ in CAMPOS + [("forma_pagamento", ""), ("parcelas", ""),
+                                                                    ("vencimento", "")]}
+
+
+def validar(f: dict) -> list[str]:
+    s = settings()
+    erros = [f"Preencha: {rotulo}" for k, rotulo in CAMPOS if not f.get(k)]
+    if f.get("cpf") and not honorarios.cpf_valido(f["cpf"]):
+        erros.append("CPF inválido")
+    if f.get("valor_divida") and not _brl_para_float(f["valor_divida"]):
+        erros.append("Dívida atual: use um valor como 45.000,00")
+    if f.get("forma_pagamento") not in ("avista", "parcelado"):
+        erros.append("Escolha a forma de pagamento")
+    if f.get("forma_pagamento") == "parcelado":
+        try:
+            n = int(f.get("parcelas") or 0)
+        except ValueError:
+            n = 0
+        if not 2 <= n <= max(2, s.honorarios_parcelas_max):
+            erros.append(f"Parcelas: de 2 a {s.honorarios_parcelas_max}")
+    try:
+        if date.fromisoformat(f.get("vencimento") or "") < datetime.now(ZoneInfo(s.fuso)).date():
+            erros.append("O vencimento não pode ser antes de hoje")
+    except ValueError:
+        erros.append("Informe o vencimento da 1ª parcela")
+    falta = documentos.pendencias_escritorio()
+    if falta:
+        erros.append(f"Falta no Railway (Variables): {', '.join(falta)}")
+    return erros
+
+
+# ------------------------------------------------------------------ envio
+async def aprovar(token: str, f: dict) -> dict:
+    """Gera a versão final, cria o envelope no ZapSign e manda o link ao cliente. Devolve {"ok"} ou {"erros"}."""
+    a = _carregar(token)
+    if not a or a["status"] != "pendente" or time.time() - a["criado"] > VALIDADE:
+        return {"erros": ["Este link já foi usado ou expirou."]}
+    if not zapsign.configurado():
+        return {"erros": ["ZapSign não configurado: falta ZAPSIGN_API_TOKEN no Railway."]}
+    if erros := validar(f):
+        return {"erros": erros}
+    cid = a["cid"]
+    a["status"] = "enviando"  # trava contra clique duplo
+    _salvar(token, a)
+    try:
+        return await _enviar(token, a, cid, f)
+    except Exception as e:
+        log.exception("Falha ao enviar contrato de %s para o ZapSign", cid)
+        a["status"] = "pendente"
+        _salvar(token, a)
+        return {"erros": [f"Não consegui enviar ao ZapSign: {e}"[:400]]}
+
+
+async def _enviar(token: str, a: dict, cid: str, f: dict) -> dict:
+    s = settings()
+    lead = db.get_lead(cid)
+    c = {**(lead.get("contratante") or {}), **{k: f[k] for k, _ in CAMPOS if k not in ("banco", "valor_divida")}}
+    c.update(forma_pagamento=f["forma_pagamento"],
+             parcelas=int(f["parcelas"]) if f["forma_pagamento"] == "parcelado" else None,
+             valor_divida=_brl_para_float(f["valor_divida"]))
+    venc = date.fromisoformat(f["vencimento"]).strftime("%d/%m/%Y")
+    lead.update(contratante=c, banco=f["banco"])
+    db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
+
+    contrato = documentos.contrato(c, f["banco"], c["valor_divida"], vencimento=venc, final=True)
+    procuracao = documentos.procuracao(c, f["banco"], final=True)
+    if documentos.pendentes(contrato) or documentos.pendentes(procuracao):
+        a["status"] = "pendente"
+        _salvar(token, a)
+        return {"erros": ["Ainda há campos [PREENCHER] no documento; confira os dados."]}
+    pdf_c, pdf_p = documentos.render_pdf(contrato), documentos.render_pdf(procuracao)
+    documentos.salvar(cid, "contrato-final", pdf_c)
+    documentos.salvar(cid, "procuracao-final", pdf_p)
+
+    contato = await digisac.get_contato(cid)
+    telefone = (contato.get("data") or {}).get("number") or c.get("telefone")
+    nome = c["nome_completo"]
+    sigs = [zapsign.signatario(nome, telefone, c.get("email"))]
+    if s.zapsign_email_escritorio:
+        sigs.append(zapsign.signatario(s.escritorio_razao_social, None, s.zapsign_email_escritorio,
+                                       email_automatico=True))
+    doc = await zapsign.criar_documento(f"Contrato de honorários - {nome}", pdf_c, sigs, cid)
+    docs = [doc["token"]]
+    links = [zapsign.link_do_signatario(doc, nome)]
+    if not await zapsign.anexar(doc["token"], f"Procuração - {nome}", pdf_p):
+        doc2 = await zapsign.criar_documento(f"Procuração - {nome}", pdf_p, sigs[:1], cid)
+        docs.append(doc2["token"])
+        links.append(zapsign.link_do_signatario(doc2, nome))
+
+    pag = "à vista" if c["forma_pagamento"] == "avista" else f"{c['parcelas']}x"
+    a.update(status="enviado", enviado=time.time(), docs=docs, links=links, nome=nome, pagamento=pag,
+             vencimento=venc)
+    _salvar(token, a)
+    db.kv_set("zapsign_envios", json.dumps(_acompanhando() + [token]))
+
+    primeiro = nome.split(" ")[0].title()
+    if len(links) == 1:
+        texto = (f"Prontinho, {primeiro}! Aqui está o link para assinar o contrato e a procuração pelo celular:\n"
+                 f"{links[0]}\n\nÉ só abrir, conferir os dados e assinar na tela. Qualquer dúvida, me chama aqui.")
+    else:
+        texto = (f"Prontinho, {primeiro}! Aqui estão os links para assinar pelo celular:\n"
+                 f"Contrato: {links[0]}\nProcuração: {links[1]}\n\n"
+                 "É só abrir cada um, conferir os dados e assinar na tela. Qualquer dúvida, me chama aqui.")
+    await digisac.enviar_texto(cid, texto, db.get_conversa(cid).get("service_id"))
+    log.info("Contrato de %s enviado ao ZapSign (%s)", cid, ", ".join(docs))
+    return {"ok": True, "nome": nome}
+
+
+def recusar(token: str) -> bool:
+    a = _carregar(token)
+    if not a or a["status"] != "pendente":
+        return False
+    a["status"] = "nao_aprovado"
+    _salvar(token, a)
+    return True
+
+
+# ------------------------------------------------------------------ acompanhamento
+async def verificar_assinaturas() -> int:
+    """Confere no ZapSign os envelopes enviados. Devolve quantos foram assinados nesta rodada."""
+    from . import agent  # import tardio: agent importa este módulo
+    s = settings()
+    assinados, seguir = 0, []
+    for token in _acompanhando():
+        a = _carregar(token)
+        if not a or a.get("status") != "enviado":
+            continue
+        if time.time() - a.get("enviado", 0) > ACOMPANHAR:
+            continue
+        try:
+            status = [(await zapsign.detalhe(d)).get("status") for d in a["docs"]]
+        except Exception:
+            log.exception("Falha ao consultar o ZapSign (%s)", token)
+            seguir.append(token)
+            continue
+        ctx = agent.Contexto(contact_id=a["cid"], nome=a.get("nome", ""))
+        if all(x == "signed" for x in status):
+            assinados += 1
+            a["status"] = "assinado"
+            _salvar(token, a)
+            lead = db.get_lead(a["cid"])
+            inicial = ((lead.get("proposta") or {}).get("inicial") or {}).get("valor_fmt") \
+                or honorarios._brl(s.honorarios_fixo)
+            await agent._avisar_advogado(ctx, "CONTRATO ASSINADO - emitir a cobrança",
+                                         f"{a['nome']}\nHonorário inicial: {inicial} ({a['pagamento']}), "
+                                         f"1º vencimento {a['vencimento']}.")
+            primeiro = a["nome"].split(" ")[0].title()
+            await digisac.enviar_texto(a["cid"], (
+                f"Recebemos a sua assinatura, {primeiro}! Seja muito bem-vindo(a) ao {s.nome_escritorio}. "
+                "Agora a nossa equipe vai te enviar por aqui as instruções de pagamento e os próximos passos."),
+                db.get_conversa(a["cid"]).get("service_id"))
+        elif any(x == "refused" for x in status):
+            a["status"] = "recusado_pelo_cliente"
+            _salvar(token, a)
+            await agent._avisar_advogado(ctx, "Cliente RECUSOU a assinatura no ZapSign",
+                                         f"{a['nome']}: confira o motivo no ZapSign e fale com ele.")
+        else:
+            seguir.append(token)
+    db.kv_set("zapsign_envios", json.dumps(seguir))
+    return assinados
+
+
+# ------------------------------------------------------------------ página
+_CSS = """body{font-family:system-ui,-apple-system,sans-serif;background:#f6f7f9;color:#1c2430;margin:0}
+main{max-width:560px;margin:0 auto;padding:16px}h1{font-size:20px;margin:8px 0 4px}p{line-height:1.45}
+.card{background:#fff;border:1px solid #e2e6ea;border-radius:12px;padding:16px;margin:12px 0}
+label{display:block;font-size:13px;color:#566273;margin:10px 0 4px}
+input,select{width:100%;box-sizing:border-box;font-size:16px;padding:10px;border:1px solid #cfd6dd;border-radius:8px}
+button{width:100%;font-size:17px;padding:14px;border:0;border-radius:10px;margin-top:14px;cursor:pointer}
+.ok{background:#1f7a4d;color:#fff}.nao{background:#fff;color:#9b1c1c;border:1px solid #e5b8b8}
+.erro{background:#fdecec;border:1px solid #f3c0c0;color:#8a1c1c;border-radius:8px;padding:10px;margin:10px 0}
+.linha{display:flex;gap:10px}.linha>div{flex:1}"""
+
+
+def _pagina(titulo: str, corpo: str) -> str:
+    return (f"<!doctype html><html lang='pt-br'><head><meta charset='utf-8'>"
+            f"<meta name='viewport' content='width=device-width,initial-scale=1'><meta name='robots' content='noindex'>"
+            f"<title>{html.escape(titulo)}</title><style>{_CSS}</style></head><body><main>{corpo}</main></body></html>")
+
+
+def pagina_aviso(titulo: str, texto: str) -> str:
+    return _pagina(titulo, f"<h1>{html.escape(titulo)}</h1><div class='card'><p>{html.escape(texto)}</p></div>")
+
+
+def pagina_aprovacao(token: str, f: dict | None = None, erros: list[str] | None = None) -> str:
+    a = _carregar(token)
+    if not a or time.time() - a["criado"] > VALIDADE:
+        return pagina_aviso("Link expirado", "Este link de aprovação não existe mais. Envie o contrato manualmente.")
+    if a["status"] == "enviado" or a["status"] == "assinado":
+        return pagina_aviso("Já enviado", f"O contrato de {a.get('nome', 'cliente')} já foi enviado para assinatura.")
+    if a["status"] == "nao_aprovado":
+        return pagina_aviso("Não aprovado", "Você marcou este contrato como não aprovado. Nada foi enviado.")
+    if a["status"] == "substituido":
+        return pagina_aviso("Link substituído", "Chegou um link mais novo para este cliente no seu WhatsApp. "
+                                                "Use o mais recente.")
+    s = settings()
+    f = f or valores_iniciais(a["cid"])
+    e = (lambda k: html.escape(str(f.get(k) or ""), quote=True))
+    campos = "".join(f"<label for='{k}'>{html.escape(r)}</label><input id='{k}' name='{k}' value='{e(k)}'>"
+                     for k, r in CAMPOS)
+    sel = (lambda v: " selected" if f.get("forma_pagamento") == v else "")
+    erro = "".join(f"<div class='erro'>{html.escape(x)}</div>" for x in erros or [])
+    sem_zap = "" if zapsign.configurado() else \
+        "<div class='erro'>ZapSign ainda não configurado (ZAPSIGN_API_TOKEN no Railway).</div>"
+    corpo = f"""<h1>Aprovar contrato</h1>
+<p>Confira os dados. Ao aprovar, o contrato e a procuração (o mesmo texto das minutas que você recebeu, sem o aviso
+de minuta) vão para o ZapSign e a Dani manda o link de assinatura ao cliente no WhatsApp.</p>{sem_zap}{erro}
+<form method='post' action='/aprovar/{html.escape(token)}'><div class='card'>{campos}</div>
+<div class='card'><div class='linha'><div><label for='forma_pagamento'>Honorário inicial</label>
+<select id='forma_pagamento' name='forma_pagamento'><option value='parcelado'{sel('parcelado')}>Parcelado</option>
+<option value='avista'{sel('avista')}>À vista</option></select></div>
+<div><label for='parcelas'>Parcelas (até {s.honorarios_parcelas_max})</label>
+<input id='parcelas' name='parcelas' inputmode='numeric' value='{e('parcelas')}'></div></div>
+<label for='vencimento'>Vencimento da 1ª parcela</label>
+<input id='vencimento' name='vencimento' type='date' value='{e('vencimento')}'></div>
+<button class='ok' type='submit'>Aprovar e enviar para assinatura</button></form>
+<form method='post' action='/aprovar/{html.escape(token)}/nao'>
+<button class='nao' type='submit'>Não aprovar (vou cuidar manualmente)</button></form>"""
+    return _pagina("Aprovar contrato", corpo)

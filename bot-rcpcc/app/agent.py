@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 import anthropic
 
-from . import agenda, audio, bacen, clientes, db, digisac, documentos, honorarios, processos
+from . import agenda, assinatura, audio, bacen, clientes, db, digisac, documentos, honorarios, processos, zapsign
 from .config import settings
 from .prompts import system_prompt
 from .score import pontuar
@@ -425,6 +425,25 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                                    f"Documentos recebidos: {'sim' if args['documentos_recebidos'] else 'NÃO'}\n"
                                    f"Faltando: {', '.join(faltam) or 'nada'}")
             docs = await _enviar_documentos(ctx, fechamento=True)
+            if zapsign.configurado():
+                token = assinatura.criar_aprovacao(ctx.contact_id)
+                s = settings()
+                if s.advogado_whatsapp:
+                    try:
+                        await digisac.enviar_texto_numero(
+                            s.advogado_whatsapp,
+                            f"*Aprovar contrato de {args['nome_completo']}*\nRevisou as minutas? Confira os dados e "
+                            f"aprove com um toque; a Dani manda o link de assinatura do ZapSign ao cliente:\n"
+                            f"{assinatura.link(token)}")
+                    except Exception:
+                        log.exception("Falha ao mandar o link de aprovação")
+                await digisac.transferir_ticket(ctx.contact_id, f"FECHADO ({pag}). Contrato aguardando aprovação "
+                                                                "para ir ao ZapSign; depois, emitir a cobrança.")
+                return json.dumps({"ok": True, "faltando": faltam, "instrucao": (
+                    "Agradeça e comemore a decisão. Diga que o contrato e a procuração estão sendo preparados e "
+                    "que o link para assinar pelo celular chega aqui mesmo em breve (fora do horário comercial, "
+                    "no próximo dia útil). Depois da assinatura, a equipe envia as instruções de pagamento. Se "
+                    "faltar algum dado, peça agora.")}, ensure_ascii=False)
             await digisac.transferir_ticket(ctx.contact_id, f"FECHADO ({pag}). Emitir contrato/procuração/cobrança.")
             return json.dumps({"ok": True, "faltando": faltam,
                                "instrucao": "Agradeça, diga que a equipe envia agora o contrato e a procuração "

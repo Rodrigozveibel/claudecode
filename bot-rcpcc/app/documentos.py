@@ -239,7 +239,9 @@ def pendencias_escritorio() -> list[str]:
 
 
 # ---------------------------------------------------------------- contrato
-def contrato(c: dict, banco: str | None, valor_divida: float | None) -> list[Bloco]:
+def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento: str | None = None,
+             final: bool = False) -> list[Bloco]:
+    """final=True: versão para assinatura (sem o aviso de minuta), com o vencimento da 1ª parcela."""
     s = settings()
     fixo = s.honorarios_fixo
     if c.get("forma_pagamento") == "parcelado" and (c.get("parcelas") or 0) > 1:
@@ -249,7 +251,10 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None) -> list[Blo
     else:
         pagamento = "à vista"
     cidade = _v(s.escritorio_cidade)
-    return [
+    parcelado = pagamento != "à vista"
+    venc = (f"com vencimento da primeira parcela em {_v(vencimento)}" if parcelado
+            else f"com vencimento em {_v(vencimento)}")
+    blocos = [
         Bloco("aviso", "MINUTA GERADA AUTOMATICAMENTE - REVISAR ANTES DE ENVIAR PARA ASSINATURA"),
         Bloco("titulo", "CONTRATO DE PRESTAÇÃO DE SERVIÇOS ADVOCATÍCIOS"),
         Bloco("texto", f"**CONTRATANTE:** {_qualif_cliente(c)}."),
@@ -279,7 +284,7 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None) -> list[Blo
         Bloco("texto", f"**Cláusula 5ª.** O CONTRATANTE, como contraprestação aos serviços jurídicos prestados, "
                        f"pagará ao CONTRATADO honorários iniciais de **{brl(fixo)} ({extenso_reais(fixo)})**, "
                        f"{pagamento}, mediante boleto, PIX ou cartão de crédito, conforme cobrança emitida pelo "
-                       f"CONTRATADO, com vencimento da primeira parcela em {PREENCHER}."),
+                       f"CONTRATADO, {venc}."),
         Bloco("texto", f"**Subcláusula 1ª.** Consigna-se que, nesta data, o valor nominal da dívida do CONTRATANTE "
                        f"perante a instituição financeira adversa corresponde a **{brl(valor_divida)}** "
                        f"({extenso_reais(valor_divida) if valor_divida else PREENCHER})."),
@@ -337,12 +342,13 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None) -> list[Blo
         Bloco("assinatura", f"**CONTRATANTE**<br/>{_v(c.get('nome_completo')).upper()}"),
         Bloco("assinatura", f"**CONTRATADO**<br/>{s.escritorio_razao_social}"),
     ]
+    return blocos[1:] if final else blocos
 
 
-def procuracao(c: dict, banco: str | None) -> list[Bloco]:
+def procuracao(c: dict, banco: str | None, final: bool = False) -> list[Bloco]:
     s = settings()
     cidade = _v(s.escritorio_cidade)
-    return [
+    blocos = [
         Bloco("aviso", "MINUTA GERADA AUTOMATICAMENTE - REVISAR ANTES DE ENVIAR PARA ASSINATURA"),
         Bloco("titulo", "PROCURAÇÃO"),
         Bloco("texto", f"**OUTORGANTE:** {_qualif_cliente(c)}."),
@@ -366,6 +372,12 @@ def procuracao(c: dict, banco: str | None) -> list[Bloco]:
         Bloco("centro", f"{cidade}, {data_extenso()}."),
         Bloco("assinatura", f"**OUTORGANTE**<br/>{_v(c.get('nome_completo')).upper()}"),
     ]
+    return blocos[1:] if final else blocos
+
+
+def pendentes(blocos: list[Bloco]) -> bool:
+    """True se ainda há algum [PREENCHER] no documento."""
+    return any(PREENCHER in (b.texto or "") or PREENCHER in str(b.linhas or "") for b in blocos)
 
 
 # ---------------------------------------------------------------- pré-laudo

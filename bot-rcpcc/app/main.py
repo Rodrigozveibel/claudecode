@@ -10,8 +10,9 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse
 
-from . import agent, audio, clientes, db, digisac, followup, origem
+from . import agent, assinatura, audio, clientes, db, digisac, followup, origem, zapsign
 from .config import settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -42,7 +43,8 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 @asynccontextmanager
 async def _lifespan(_app):
     db.conn()
-    tasks = [asyncio.create_task(_loop_followup()), asyncio.create_task(_loop_lembrete_reuniao())]
+    tasks = [asyncio.create_task(_loop_followup()), asyncio.create_task(_loop_lembrete_reuniao()),
+             asyncio.create_task(_loop_zapsign())]
     yield
     for t in tasks:
         t.cancel()
@@ -141,6 +143,40 @@ def _resumir_json(x, prof: int = 0):
     if isinstance(x, str) and len(x) > 160:
         return x[:160] + "..."
     return x
+
+
+@app.get("/teste-zapsign")
+async def teste_zapsign(secret: str = ""):
+    """Confere o token do ZapSign e os dados do escritório que entram no contrato (sem mostrar valores)."""
+    if secret != settings().webhook_secret:
+        raise HTTPException(403)
+    from . import documentos
+    r = await zapsign.testar()
+    r["falta_no_railway"] = documentos.pendencias_escritorio()
+    r["link_de_aprovacao_exemplo"] = assinatura.link("exemplo")
+    return r
+
+
+@app.get("/aprovar/{token}", response_class=HTMLResponse)
+async def aprovar_pagina(token: str):
+    return HTMLResponse(assinatura.pagina_aprovacao(token))
+
+
+@app.post("/aprovar/{token}", response_class=HTMLResponse)
+async def aprovar_enviar(token: str, request: Request):
+    f = assinatura.ler_formulario(await request.body())
+    r = await assinatura.aprovar(token, f)
+    if r.get("ok"):
+        return HTMLResponse(assinatura.pagina_aviso(
+            "Enviado para assinatura", f"Pronto! A Dani mandou para {r['nome']} o link de assinatura do ZapSign. "
+            "Você recebe um aviso aqui no WhatsApp quando o cliente assinar."))
+    return HTMLResponse(assinatura.pagina_aprovacao(token, f, r.get("erros")))
+
+
+@app.post("/aprovar/{token}/nao", response_class=HTMLResponse)
+async def aprovar_recusar(token: str):
+    assinatura.recusar(token)
+    return HTMLResponse(assinatura.pagina_aprovacao(token))
 
 
 @app.get("/reclassificar-anuncios")
@@ -703,6 +739,17 @@ async def _enviar_ou_alertar(r: dict, texto: str, hora: str) -> None:
                     f"Mande o link manualmente ou ligue para ele. Mensagem: {texto}")
             except Exception:
                 log.exception("Falha ao avisar advogado do lembrete")
+
+
+async def _loop_zapsign():
+    """Confere de 10 em 10 minutos se os clientes assinaram no ZapSign."""
+    while True:
+        try:
+            if zapsign.configurado():
+                await assinatura.verificar_assinaturas()
+        except Exception:
+            log.exception("Falha no acompanhamento das assinaturas")
+        await asyncio.sleep(600)
 
 
 async def _loop_lembrete_reuniao():

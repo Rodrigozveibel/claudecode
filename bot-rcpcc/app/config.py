@@ -49,6 +49,12 @@ class Settings(BaseSettings):
     responsavel_cobranca: str = "Regiane"
     # etiqueta do Digisac aplicada a todo lead que chega pelo criativo bancário (para medir o retorno do anúncio)
     tag_lead_anuncio: str = "Lead Bancário Instagram"
+    # ===== Assinatura digital (ZapSign) =====
+    zapsign_api_token: str = ""                       # vazio = assinatura automática desligada
+    zapsign_api_url: str = "https://api.zapsign.com.br/api/v1"
+    zapsign_email_escritorio: str = ""                # e-mail de quem assina pelo escritório (vazio = só o cliente)
+    vencimento_dias: int = 5                          # sugestão de vencimento da 1ª parcela, dias após aprovar
+    url_publica: str = ""                             # endereço do robô; vazio = RAILWAY_PUBLIC_DOMAIN
 
     # ===== Honorários e regra de fechamento =====
     honorarios_fixo: float = 1970.0           # honorário inicial fixo (0 = robô não cita valores)
