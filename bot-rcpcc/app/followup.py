@@ -59,7 +59,7 @@ MENSAGENS: dict[str, list[tuple[str, str | None]]] = {
          "começar? Se preferir que eu não envie mais mensagens, é só me avisar.", None),
         ("Oi{nome}, coloco nossa equipe novamente à disposição para esclarecer dúvidas sobre a revisão dos seus "
          "contratos e sobre o nosso formato de trabalho. Para conhecer um pouco mais o escritório, este é o "
-         "nosso Instagram: https://www.instagram.com/rodrigozveibeladvogado/", "apresentacao"),
+         "nosso Instagram: https://www.instagram.com/rodrigozveibel/", "apresentacao"),
         ("Oi{nome}! Como não tive retorno, vou encerrar o seu atendimento por aqui. Se quiser retomar a revisão "
          "do seu contrato, é só mandar uma mensagem que eu continuo de onde paramos. Fico à disposição!", None),
     ],

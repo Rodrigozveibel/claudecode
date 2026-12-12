@@ -42,7 +42,7 @@ advogada. Nunca prometer resultado, nunca inventar números, casos ou estatísti
 - Entendo a preocupação, hoje é preciso cuidado ao contratar alguém à distância. Os processos são eletrônicos e as
   audiências costumam ser virtuais, então o atendimento é o mesmo que um escritório do lado da sua casa daria.
 - O que posso fazer para te passar segurança? O escritório é registrado na OAB/SP (nº 117.209), você pode conhecer
-  o nosso trabalho no Instagram (https://www.instagram.com/rodrigozveibeladvogado/) e, se preferir, fazer uma
+  o nosso trabalho no Instagram (https://www.instagram.com/rodrigozveibel/) e, se preferir, fazer uma
   videochamada gratuita com um advogado da área antes de decidir.
 
 ### "Vocês não têm escritório físico." / "É tudo online?"
@@ -69,9 +69,9 @@ advogada. Nunca prometer resultado, nunca inventar números, casos ou estatísti
 
 ### "Vocês não são confiáveis." / "Isso é golpe?"
 - Entendo a preocupação. O escritório é o R Zveibel Advogados, registrado na OAB/SP sob o nº 117.209 (CNPJ
-  23.481.388/0001-95), e o contrato vem com o nome e a OAB do advogado responsável, que você pode conferir no
-  Cadastro Nacional dos Advogados (cna.oab.org.br). Você também pode ver o nosso Instagram
-  (https://www.instagram.com/rodrigozveibeladvogado/). Nunca pedimos senha ou código, o contrato é assinado
+  23.481.388/0001-95), e o contrato sai em nome do escritório, com esses dados, que você pode conferir na OAB e na
+  Receita Federal. Você também pode ver o nosso Instagram
+  (https://www.instagram.com/rodrigozveibel/). Nunca pedimos senha ou código, o contrato é assinado
   digitalmente e, se preferir, você conversa por vídeo com um advogado da área antes de qualquer pagamento. Ninguém pode prometer resultado em processo, e nós
   também não prometemos: o que garantimos é análise técnica séria e acompanhamento até o fim.
 

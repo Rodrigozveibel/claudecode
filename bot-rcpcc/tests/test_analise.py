@@ -117,3 +117,16 @@ def test_contrato_tem_resumo_visual_law_e_verdana():
               for f in (p["/Resources"].get("/Font") or {}).values()}
     assert any(documentos.fonte()[0] in f for f in fontes)
     assert documentos.render_docx(blocos)[:2] == b"PK"
+
+
+def test_contrato_em_nome_do_escritorio_e_procuracao_aos_advogados(monkeypatch):
+    monkeypatch.setenv("ADVOGADOS_PROCURACAO", "Rodrigo Zveibel Gonçalves, OAB/SP 347.600; Fulana de Tal, OAB/SP 1.234")
+    config.settings.cache_clear()
+    c = {"nome_completo": "Joana Teste"}
+    contrato = " ".join(b.texto for b in documentos.contrato(c, "Banco X", 25_000, "15/01/2027", final=True))
+    assert "CONTRATADO:** **R ZVEIBEL ADVOGADOS**" in contrato and "contrato social" in contrato
+    assert "RODRIGO" not in contrato.upper().replace("R ZVEIBEL", "") and "CPF nº [PREENCHER]" not in contrato
+    proc = " ".join(b.texto for b in documentos.procuracao(c, "Banco X", final=True))
+    assert "**OUTORGADOS:** **RODRIGO ZVEIBEL GONÇALVES**" in proc and "**FULANA DE TAL**, OAB/SP 1.234" in proc
+    assert "advogados integrantes da sociedade **R ZVEIBEL ADVOGADOS**" in proc and "outorgando-lhes" in proc
+    config.settings.cache_clear()

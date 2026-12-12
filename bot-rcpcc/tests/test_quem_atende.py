@@ -13,7 +13,7 @@ def _cfg(monkeypatch, tmp_path, **env):
 
 
 def _sem_nome(texto: str) -> bool:
-    t = texto.replace("instagram.com/rodrigozveibeladvogado", "")
+    t = texto.replace("instagram.com/rodrigozveibel", "")
     return "Rodrigo" not in t and "347.600" not in t
 
 

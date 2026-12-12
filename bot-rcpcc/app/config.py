@@ -43,7 +43,7 @@ class Settings(BaseSettings):
     fuso: str = "America/Sao_Paulo"
 
     nome_escritorio: str = "R Zveibel Advogados"
-    rodape_contatos: str = "(12) 9 8113-0319  ·  rzadvogados@rz.adv.br  ·  www.rz.adv.br"  # rodapé dos PDFs
+    rodape_contatos: str = "(12) 9 8113-0319  ·  rzadvogados@rz.adv.br  ·  www.rz.adv.br  ·  Instagram @rodrigozveibel"
     enviar_proposta_pdf: bool = True       # manda a proposta em PDF (visual law) junto com os valores
     validade_proposta_dias: int = 7
     nome_advogado: str = "Dr. Rodrigo Zveibel Gonçalves (OAB/SP 347.600)"
@@ -79,6 +79,10 @@ class Settings(BaseSettings):
     advogado_nome_completo: str = "RODRIGO ZVEIBEL GONÇALVES"
     advogado_oab: str = "OAB/SP 347.600"
     advogado_cpf: str = ""
+    # Advogados que recebem a procuração (a lei exige procuração a advogados, indicando a sociedade: EAOAB
+    # art. 15, § 3º; CPC art. 105, § 3º). Formato: "NOME, OAB/SP 000.000; NOME, OAB/SP 000.000".
+    # Vazio = advogado_nome_completo + advogado_oab.
+    advogados_procuracao: str = ""
     # números (com DDD) ou IDs de contato com quem a Dani nunca conversa, separados por vírgula
     contatos_ignorados: str = ""
     # contato já conhecido do escritório (nome interno, pessoa vinculada, atendente fixo, observação ou salvo na

@@ -458,20 +458,43 @@ def _qualif_cliente(c: dict) -> str:
             f"em {_v(c.get('endereco_com_cep'))}, e-mail {_v(c.get('email'))}")
 
 
-def _qualif_escritorio() -> str:
+def _sociedade() -> str:
     s = settings()
-    cpf = f", inscrito no CPF sob o nº {s.advogado_cpf}" if s.advogado_cpf else f", CPF nº {PREENCHER}"
-    ec = f", {s.advogado_estado_civil}" if s.advogado_estado_civil else ""
     return (f"**{s.escritorio_razao_social}**, sociedade de advogados inscrita na OAB/SP sob o nº "
             f"{_v(s.escritorio_registro_oab)} e no CNPJ sob o nº {_v(s.escritorio_cnpj)}, com sede na "
-            f"{_v(s.escritorio_endereco)}, em {_v(s.escritorio_cidade)}, representada neste ato por "
-            f"**{s.advogado_nome_completo}**, brasileiro{ec}, advogado inscrito na {s.advogado_oab}{cpf}")
+            f"{_v(s.escritorio_endereco)}, em {_v(s.escritorio_cidade)}")
+
+
+def _qualif_escritorio() -> str:
+    """Contratado do contrato de honorários: sempre o escritório, nunca a pessoa do advogado."""
+    return f"{_sociedade()}, neste ato representada na forma do seu contrato social"
+
+
+def advogados_procuracao() -> list[tuple[str, str]]:
+    s = settings()
+    lista = []
+    for item in (s.advogados_procuracao or "").split(";"):
+        nome, _, oab = item.strip().rpartition(",")
+        if nome.strip() and oab.strip():
+            lista.append((nome.strip().upper(), oab.strip()))
+    return lista or [(s.advogado_nome_completo.upper(), s.advogado_oab)]
+
+
+def _qualif_outorgados() -> tuple[str, bool]:
+    """Procuração: a lei exige outorga aos advogados, indicando a sociedade (EAOAB art. 15, § 3º; CPC art. 105,
+    § 3º: nome da sociedade, registro na OAB e endereço completo)."""
+    advs = advogados_procuracao()
+    nomes = [f"**{n}**, {o}" for n, o in advs]
+    juntos = nomes[0] if len(nomes) == 1 else ", ".join(nomes[:-1]) + " e " + nomes[-1]
+    varios = len(advs) > 1
+    return (f"{juntos}, {'advogados integrantes' if varios else 'advogado integrante'} da sociedade {_sociedade()}, onde "
+            f"{'recebem' if varios else 'recebe'} intimações"), varios
 
 
 def pendencias_escritorio() -> list[str]:
     s = settings()
     nomes = {"escritorio_cnpj": "CNPJ", "escritorio_registro_oab": "registro da sociedade na OAB",
-             "escritorio_cidade": "cidade da sede/foro", "advogado_cpf": "CPF do advogado"}
+             "escritorio_cidade": "cidade da sede/foro"}
     return [v for k, v in nomes.items() if not getattr(s, k)]
 
 
@@ -602,13 +625,16 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
 
 def procuracao(c: dict, banco: str | None, final: bool = False) -> list[Bloco]:
     s = settings()
+    outorgados, varios = _qualif_outorgados()
     cidade = _v(s.escritorio_cidade)
     blocos = [
         Bloco("aviso", "MINUTA GERADA AUTOMATICAMENTE - REVISAR ANTES DE ENVIAR PARA ASSINATURA"),
         Bloco("titulo", "PROCURAÇÃO"),
         Bloco("texto", f"**OUTORGANTE:** {_qualif_cliente(c)}."),
-        Bloco("texto", f"**OUTORGADOS:** {_qualif_escritorio()}."),
-        Bloco("texto", "**PODERES:** O OUTORGANTE nomeia e constitui os OUTORGADOS seus procuradores, outorgando-lhes "
+        Bloco("texto", f"**OUTORGADO{'S' if varios else ''}:** {outorgados}."),
+        Bloco("texto", "**PODERES:** O OUTORGANTE nomeia e constitui "
+                       + ("os OUTORGADOS seus procuradores, outorgando-lhes " if varios
+                          else "o OUTORGADO seu procurador, outorgando-lhe ") +
                        "os poderes da cláusula *ad judicia et extra* para representá-lo em juízo ou fora dele, "
                        "podendo propor a ação, requerer, assinar, transigir, desistir, discordar, ratificar, "
                        "retificar, receber quantias e intimações, dar quitação, firmar acordos, interpor e acompanhar "
