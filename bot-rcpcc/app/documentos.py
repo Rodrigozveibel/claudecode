@@ -19,7 +19,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import cm
 from reportlab.pdfgen import canvas as rl_canvas
-from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from . import bacen
 from .config import settings
@@ -182,6 +182,8 @@ def _estilos() -> dict[str, ParagraphStyle]:
         "rotulo": e("rotulo", fontName=fb, fontSize=8.5, leading=12, textColor=VERMELHO),
         "numero": e("numero", fontName=fb, fontSize=14, leading=17, alignment=TA_CENTER, textColor="#FFFFFF"),
         "assinatura": e("assinatura", alignment=TA_CENTER, leading=15),
+        "direita": e("direita", alignment=TA_RIGHT, spaceBefore=6, spaceAfter=6),
+        "recorte": e("recorte", fontSize=9, leading=13, alignment=TA_CENTER, textColor=CINZA),
     }
 
 
@@ -236,13 +238,15 @@ def _tabela(b: Bloco) -> Table:
     linhas = [list(map(str, r)) for r in b.linhas or [] if r]
     ncol = max(len(r) for r in linhas)
     larguras = [LARGURA * 0.62, LARGURA * 0.38] if ncol == 2 else [LARGURA / ncol] * ncol
-    cab = b.texto == "cabecalho"
+    opcoes = set((b.texto or "").split(","))
+    cab, total = "cabecalho" in opcoes, "total" in opcoes
+    numero = re.compile(r"^(R\$|-?\d[\d.,]*%?$|\d+ meses$|valor a conferir$)")
     dados = []
     for i, r in enumerate(linhas):
-        if cab and i == 0:
+        if (cab and i == 0) or (total and i == len(linhas) - 1):
             dados.append([_p(c, "cabecalho") for c in r])
         else:
-            dados.append([_p(c, "celula_dir" if ncol == 2 and j == 1 and len(c) < 30 else "celula")
+            dados.append([_p(c, "celula_dir" if j and (numero.match(c) or (ncol == 2 and len(c) < 45)) else "celula")
                           for j, c in enumerate(r + [""] * (ncol - len(r)))])
     t = Table(dados, colWidths=larguras, repeatRows=1 if cab else 0)
     estilo = [("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LINEBELOW", (0, 0), (-1, -1), 0.6, FIO),
@@ -250,7 +254,18 @@ def _tabela(b: Bloco) -> Table:
               ("ROWBACKGROUNDS", (0, 1 if cab else 0), (-1, -1), ["#FFFFFF", TINTA])]
     if cab:
         estilo.append(("BACKGROUND", (0, 0), (-1, 0), VERMELHO))
+    if total:
+        k = next((j for j, c in enumerate(linhas[-1]) if c.strip()), 0)
+        estilo += [("BACKGROUND", (0, -1), (-1, -1), "#FFFFFF"), ("BACKGROUND", (k, -1), (-1, -1), VERMELHO)]
     t.setStyle(TableStyle(estilo))
+    return t
+
+
+def _recorte(texto: str) -> Table:
+    """Espaço tracejado para o advogado colar o print (recorte do contrato, Calculadora do Cidadão, SGS)."""
+    t = Table([[_p(f"**INSERIR AQUI:** {texto}", "recorte")]], colWidths=[LARGURA], rowHeights=[2.6 * cm])
+    t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.9, VERMELHO, None, (3, 3)),
+                           ("VALIGN", (0, 0), (-1, -1), "MIDDLE")]))
     return t
 
 
@@ -287,7 +302,11 @@ def _assinatura(texto: str) -> KeepTogether:
 
 def _flowables_do_bloco(b: Bloco) -> list:
     if b.tipo == "espaco":
-        return [Spacer(1, 18)]
+        return [Spacer(1, float(b.texto) if b.texto.replace(".", "").isdigit() else 18)]
+    if b.tipo == "quebra":
+        return [PageBreak()]
+    if b.tipo == "recorte":
+        return [_recorte(b.texto), Spacer(1, 10)]
     if b.tipo == "assinatura":
         return [_assinatura(b.texto)]
     if b.tipo == "tabela":
@@ -434,7 +453,7 @@ def render_docx(blocos: list[Bloco]) -> bytes:
             add("_" * 45, WD_ALIGN_PARAGRAPH.CENTER)
             add(b.texto, WD_ALIGN_PARAGRAPH.CENTER)
         elif b.tipo == "tabela":
-            tabela(b.linhas, b.texto == "cabecalho")
+            tabela(b.linhas, "cabecalho" in (b.texto or ""))
         elif b.tipo == "resumo":
             tabela([[f"**{b.texto or 'RESUMO'}**", ""]] + [[r.upper(), v] for r, v in b.linhas], cab=True)
         elif b.tipo == "passos":
@@ -443,6 +462,12 @@ def render_docx(blocos: list[Bloco]) -> bytes:
             add(b.texto, WD_ALIGN_PARAGRAPH.LEFT)
         elif b.tipo == "espaco":
             d.add_paragraph()
+        elif b.tipo == "quebra":
+            d.add_page_break()
+        elif b.tipo == "recorte":
+            add(f"**[INSERIR AQUI: {b.texto}]**", WD_ALIGN_PARAGRAPH.CENTER, cor=vermelho)
+        elif b.tipo == "direita":
+            add(b.texto, WD_ALIGN_PARAGRAPH.RIGHT)
         else:
             add(b.texto)
     buf = io.BytesIO()
@@ -498,39 +523,122 @@ def pendencias_escritorio() -> list[str]:
     return [v for k, v in nomes.items() if not getattr(s, k)]
 
 
-# ---------------------------------------------------------------- contrato
+# ---------------------------------------------------------------- tipo de serviço
+SERVICOS = {"revisional": "ação revisional (o cliente processa o banco)",
+            "defesa_execucao": "defesa em ação de execução movida pelo banco",
+            "extrajudicial": "negociação extrajudicial, sem processo"}
+
+
+def tipo_servico(lead_ou_c: dict | None) -> str:
+    t = (lead_ou_c or {}).get("tipo_servico")
+    return t if t in SERVICOS else "revisional"
+
+
+def tem_processo(tipo: str | None) -> bool:
+    """Procuração e laudo só existem quando há processo: revisional ou defesa em execução."""
+    return (tipo or "revisional") in ("revisional", "defesa_execucao")
+
+
+def _ponto(texto: str) -> str:
+    """Ponto final só se o texto já não terminar em ponto (ex.: "BANCO PAN S.A.")."""
+    return "" if texto.replace("*", "").rstrip().endswith(".") else "."
+
+
+def _somar_meses(d: date, meses: int) -> date:
+    import calendar
+    a, m = divmod(d.month - 1 + meses, 12)
+    ano, mes = d.year + a, m + 1
+    return date(ano, mes, min(d.day, calendar.monthrange(ano, mes)[1]))
+
+
+def _ultimo_vencimento(vencimento: str | None, n: int) -> str:
+    try:
+        dia, mes, ano = (int(x) for x in (vencimento or "").split("/"))
+        return _somar_meses(date(ano, mes, dia), n - 1).strftime("%d/%m/%Y")
+    except ValueError:
+        return PREENCHER
+
+
+# ---------------------------------------------------------------- contrato (modelo do escritório)
 def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento: str | None = None,
-             final: bool = False) -> list[Bloco]:
-    """final=True: versão para assinatura (sem o aviso de minuta), com o vencimento da 1ª parcela."""
+             final: bool = False, tipo: str | None = None, processo: str | None = None) -> list[Bloco]:
+    """Contrato de honorários no modelo do escritório. final=True: versão para assinatura (sem o aviso de minuta).
+    tipo: revisional | defesa_execucao | extrajudicial."""
     s = settings()
+    tipo = tipo if tipo in SERVICOS else "revisional"
+    judicial = tem_processo(tipo)
     fixo = s.honorarios_fixo
-    n = 1
-    if c.get("forma_pagamento") == "parcelado" and (c.get("parcelas") or 0) > 1:
-        n = int(c["parcelas"])
-        pagamento = (f"em {n} ({_ate_mil(n)}) parcelas mensais, iguais e sucessivas de {brl(fixo / n)} "
-                     f"({extenso_reais(round(fixo / n, 2))})")
+    n = int(c["parcelas"]) if c.get("forma_pagamento") == "parcelado" and (c.get("parcelas") or 0) > 1 else 1
+    parcelado = n > 1
+    if parcelado:
+        pagamento = (f"em {n} ({_ate_mil(n)}) parcelas iguais, mensais e sucessivas de {brl(fixo / n)} "
+                     f"({extenso_reais(round(fixo / n, 2))}), sendo o vencimento da primeira em {_v(vencimento)} e "
+                     f"o da última em {_ultimo_vencimento(vencimento, n) if vencimento else PREENCHER}")
     else:
-        pagamento = "à vista"
+        pagamento = f"à vista, com vencimento em {_v(vencimento)}"
     cidade = _v(s.escritorio_cidade)
-    parcelado = pagamento != "à vista"
-    venc = (f"com vencimento da primeira parcela em {_v(vencimento)}" if parcelado
-            else f"com vencimento em {_v(vencimento)}")
-    banco_txt = _v(banco)
+    banco_txt, banco_up = _v(banco), _v(banco).upper()
+    proc_txt = f", processo nº {processo}" if processo else ""
     valor_ini = f"{brl(fixo)} à vista" if not parcelado else f"{brl(fixo)} em {n}x de {brl(fixo / n)}"
     if vencimento:
         valor_ini += f" ({'1ª parcela' if parcelado else 'vencimento'} em {vencimento})"
+    pct = s.honorarios_exito_pct
+
+    if tipo == "defesa_execucao":
+        o_que = f"Sua defesa na ação de execução movida por {banco_txt}, com acompanhamento do processo."
+        objeto = (f"**Cláusula 1ª.** O presente contrato tem como objeto a prestação de serviços advocatícios "
+                  f"visando à **DEFESA DO CONTRATANTE NA AÇÃO DE EXECUÇÃO** movida por **{banco_up}**{proc_txt}"
+                  + ("." if proc_txt else _ponto(banco_up)))
+        unico = ("**Parágrafo único.** O objeto específico desta prestação de serviços é apresentar a defesa cabível, "
+                 "acompanhar a parte contratante em eventual audiência designada pelo juiz da causa e proceder ao "
+                 "acompanhamento do processo.")
+    elif tipo == "extrajudicial":
+        o_que = f"Negociação da sua dívida com {banco_txt}, sem processo judicial."
+        objeto = (f"**Cláusula 1ª.** O presente contrato tem como objeto a prestação de serviços advocatícios de "
+                  f"assessoria jurídica para a **NEGOCIAÇÃO EXTRAJUDICIAL** da dívida do CONTRATANTE perante "
+                  f"**{banco_up}**, sem o ajuizamento de ação judicial.")
+        unico = ("**Parágrafo único.** O objeto específico desta prestação de serviços é analisar o contrato e a "
+                 "dívida, apresentar proposta e conduzir a negociação com a instituição financeira. Eventual ação "
+                 "judicial não está incluída neste contrato e, se necessária, será contratada à parte.")
+    else:
+        o_que = f"Ação revisional do seu contrato com {banco_txt}: ajuizamento, audiências e acompanhamento do processo."
+        objeto = (f"**Cláusula 1ª.** O presente contrato tem como objeto a prestação de serviços advocatícios visando "
+                  f"à propositura de **AÇÃO REVISIONAL DE CONTRATO** a ser movida em desfavor de **{banco_up}**"
+                  + _ponto(banco_up))
+        unico = ("**Parágrafo único.** O objeto específico desta prestação de serviços é ajuizar a demanda, acompanhar "
+                 "a parte contratante em eventual audiência designada pelo juiz da causa e proceder ao "
+                 "acompanhamento do processo.")
+    if judicial:
+        atos = ("DOS ATOS PROCESSUAIS", "**Cláusula 3ª.** A gestão do processo correrá por conta e responsabilidade "
+                "do CONTRATADO, podendo, se necessário, substabelecer os poderes que lhe foram conferidos pelo "
+                "CONTRATANTE a outro advogado.")
+        despesas = ("**Cláusula 4ª.** Caberá ao CONTRATANTE, se necessário, o pagamento das custas judiciais, em caso "
+                    "de indeferimento do benefício da gratuidade da justiça.")
+        custas = ("Custas do processo", "Pedimos a justiça gratuita. Você só paga custas se o pedido for negado.")
+        acordo = "havendo acordo entre as partes litigantes ou sentença"
+        quitacao = "por acordo ou liquidação de sentença"
+        momento = "na data da celebração do acordo ou do trânsito em julgado"
+    else:
+        atos = ("DA CONDUÇÃO DO SERVIÇO", "**Cláusula 3ª.** A condução da negociação correrá por conta e "
+                "responsabilidade do CONTRATADO, que poderá, se necessário, contar com outros advogados.")
+        despesas = ("**Cláusula 4ª.** Caberá ao CONTRATANTE o pagamento de eventuais despesas extrajudiciais, como "
+                    "custas de cartório e de notificação, se necessárias.")
+        custas = ("Despesas", "Só eventuais custos de cartório ou notificação, se forem necessários.")
+        acordo = "havendo acordo com a instituição financeira"
+        quitacao = "por acordo"
+        momento = "na data da celebração do acordo"
+
     blocos = [
         Bloco("aviso", "MINUTA GERADA AUTOMATICAMENTE - REVISAR ANTES DE ENVIAR PARA ASSINATURA"),
         Bloco("titulo", "CONTRATO DE PRESTAÇÃO DE SERVIÇOS ADVOCATÍCIOS"),
         Bloco("resumo", "RESUMO DO CONTRATO", [
-            ["O que fazemos", f"Ação revisional do seu contrato com {banco_txt}, do início ao fim, com recursos e "
-                              "negociação com o banco."],
+            ["O que fazemos", o_que],
             ["Honorários iniciais", valor_ini],
-            ["Honorários de êxito", f"{s.honorarios_exito_pct:g}% sobre a economia obtida: a dívida de hoje "
-                                    f"({brl(valor_divida)}) menos o valor pago ao final. Sem economia, não há êxito."],
-            ["Custas do processo", "Pedimos a justiça gratuita. Você só paga custas se o pedido for negado."],
+            ["Honorários de êxito", f"{pct:g}% sobre a economia obtida: a dívida de hoje ({brl(valor_divida)}) "
+                                    "menos o valor pago ao final. Sem economia, não há êxito."],
+            list(custas),
             ["Acordo direto", "Se você fizer acordo com o banco ou desistir, os honorários continuam devidos."],
-            ["Atraso", "Multa de 10%, juros de 1% ao mês e correção pelo IPCA."],
+            ["Atraso", "Multa de 10%, juros de 1% ao mês e correção pelo IGP-M."],
             ["Cancelamento", "Por escrito, com 30 dias de aviso. Os valores combinados continuam devidos."],
             ["Resultado", "O advogado trabalha com toda a diligência, mas nenhum advogado pode garantir resultado."],
         ]),
@@ -538,79 +646,75 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
         Bloco("texto", f"**CONTRATANTE:** {_qualif_cliente(c)}."),
         Bloco("texto", f"**CONTRATADO:** {_qualif_escritorio()}."),
         Bloco("texto", "As partes acima identificadas têm, entre si, justo e acertado o presente Contrato de "
-                       "Honorários Advocatícios, que se regerá pelas cláusulas e condições a seguir descritas."),
+                       "Honorários Advocatícios, que se regerá pelas cláusulas e pelas condições a seguir descritas."),
         Bloco("subtitulo", "DO OBJETO DO CONTRATO"),
-        Bloco("texto", f"**Cláusula 1ª.** O presente contrato tem como objeto a prestação de serviços advocatícios "
-                       f"visando à propositura de **AÇÃO REVISIONAL DE CONTRATO BANCÁRIO** a ser movida em desfavor "
-                       f"de **{_v(banco).upper().rstrip(".")}**."),
-        Bloco("texto", "**Parágrafo único.** O objeto específico desta prestação de serviços é ajuizar a demanda, "
-                       "acompanhar a parte contratante em eventual audiência designada e proceder ao acompanhamento "
-                       "do processo, inclusive na interposição dos recursos cabíveis."),
+        Bloco("texto", objeto),
+        Bloco("texto", unico),
         Bloco("subtitulo", "DAS ATIVIDADES"),
         Bloco("texto", "**Cláusula 2ª.** O CONTRATADO deverá praticar todos os atos relacionados ao exercício da "
                        "advocacia, obrigações tipicamente de meio, particularmente aqueles constantes no Estatuto da "
                        "Ordem dos Advogados do Brasil, assim como o que for especificado na outorga da procuração, "
                        "com a diligência habitual que se presume da atuação profissional."),
-        Bloco("subtitulo", "DOS ATOS PROCESSUAIS"),
-        Bloco("texto", "**Cláusula 3ª.** A gestão do processo correrá por conta e responsabilidade do CONTRATADO, "
-                       "podendo, se necessário, substabelecer os poderes que lhe foram conferidos pelo CONTRATANTE a "
-                       "outro advogado."),
+        Bloco("subtitulo", atos[0]),
+        Bloco("texto", atos[1]),
         Bloco("subtitulo", "DAS DESPESAS"),
-        Bloco("texto", "**Cláusula 4ª.** Caberá ao CONTRATANTE, se necessário, o pagamento das custas e despesas "
-                       "judiciais, em caso de indeferimento do benefício da gratuidade da justiça."),
+        Bloco("texto", despesas),
         Bloco("subtitulo", "DOS HONORÁRIOS"),
         Bloco("texto", f"**Cláusula 5ª.** O CONTRATANTE, como contraprestação aos serviços jurídicos prestados, "
-                       f"pagará ao CONTRATADO honorários iniciais de **{brl(fixo)} ({extenso_reais(fixo)})**, "
-                       f"{pagamento}, mediante boleto, PIX ou cartão de crédito, conforme cobrança emitida pelo "
-                       f"CONTRATADO, {venc}."),
-        Bloco("texto", f"**Subcláusula 1ª.** Consigna-se que, nesta data, o valor nominal da dívida do CONTRATANTE "
-                       f"perante a instituição financeira adversa corresponde a **{brl(valor_divida)}** "
+                       f"pagará ao CONTRATADO o valor de **{brl(fixo)} ({extenso_reais(fixo)})**, {pagamento}."),
+        Bloco("texto", "**Subcláusula 1ª.** O pagamento dos valores ajustados nesta cláusula será feito por boleto "
+                       "bancário, PIX ou cartão de crédito, conforme cobrança emitida pelo CONTRATADO."),
+        Bloco("texto", f"**Subcláusula 2ª.** Consigna-se que, nesta data, o valor nominal da dívida do CONTRATANTE "
+                       f"perante o banco adverso corresponde a **{brl(valor_divida)}** "
                        f"({extenso_reais(valor_divida) if valor_divida else PREENCHER})."),
-        Bloco("texto", f"**Subcláusula 2ª.** Ao final, havendo acordo entre as partes litigantes ou sentença, "
-                       f"caberá ainda ao CONTRATANTE o pagamento de **{s.honorarios_exito_pct:g}% "
-                       f"({_ate_mil(int(s.honorarios_exito_pct))} por cento)** sobre a vantagem econômica auferida, "
-                       f"assim entendida a diferença entre o valor nominal da dívida indicado na Subcláusula 1ª e o "
-                       f"valor efetivamente pago para a quitação da dívida, por acordo ou liquidação de sentença. "
-                       f"Estes honorários são devidos na data da celebração do acordo ou do trânsito em julgado e "
-                       f"poderão ser parcelados mediante ajuste entre as partes."),
+        Bloco("texto", f"**Subcláusula 3ª.** Ao final, {acordo}, caberá ainda ao CONTRATANTE o pagamento de "
+                       f"**{pct:g}% ({_ate_mil(int(pct))} por cento)** sobre a vantagem auferida, que será medida pela "
+                       f"subtração do valor nominal da dívida (indicado na Subcláusula 2ª) pelo valor efetivamente pago "
+                       f"para a quitação da dívida, {quitacao}. Estes honorários são devidos {momento} e poderão ser "
+                       f"parcelados mediante ajuste entre as partes."),
         Bloco("texto", "**Cláusula 6ª.** Os honorários de sucumbência pertencem ao CONTRATADO e não se confundem com "
                        "os honorários contratuais aqui tratados."),
-        Bloco("texto", "**Parágrafo único.** Em caso de morte ou incapacidade civil do CONTRATADO, seus sucessores ou "
+        Bloco("texto", "**Parágrafo único.** Caso haja morte ou incapacidade civil do CONTRATADO, seus sucessores ou "
                        "representante legal receberão os honorários na proporção do trabalho realizado."),
-        Bloco("texto", "**Cláusula 7ª.** Havendo acordo entre o CONTRATANTE e a parte contrária, ou desistência pelo "
+        Bloco("texto", "**Cláusula 7ª.** Havendo acordo entre o CONTRATANTE e a parte contrária ou desistência pelo "
                        "CONTRATANTE, este fato não prejudicará o recebimento de todos os honorários contratados e da "
                        "sucumbência, se houver, pelo CONTRATADO."),
-        Bloco("texto", "**Cláusula 8ª.** O atraso no pagamento dos honorários ensejará multa de 10% (dez por cento) "
-                       "sobre o valor devido, juros de mora de 1% (um por cento) ao mês e correção monetária pelo "
-                       "IPCA."),
+        Bloco("texto", "**Cláusula 8ª.** As partes estabelecem que o atraso no pagamento dos honorários ensejará multa "
+                       "de 10% (dez por cento) sobre o valor devido, juros de mora de 1% (um por cento) ao mês e "
+                       "atualização monetária pelo IGP-M."),
         Bloco("texto", "**Parágrafo primeiro.** Caso a mora seja superior a 30 (trinta) dias, é facultado ao "
-                       "CONTRATADO rescindir este contrato de pleno direito, independentemente de medida judicial ou "
-                       "extrajudicial, considerando-se vencidas as obrigações vincendas, que serão exigíveis de "
-                       "imediato."),
-        Bloco("texto", "**Parágrafo segundo.** Havendo necessidade de ação judicial para cobrança dos honorários aqui "
-                       "estabelecidos, o valor principal será corrigido pelo IPCA, com juros de 1% ao mês, multa de "
-                       "10% e honorários advocatícios de 20% sobre o valor cobrado."),
+                       "CONTRATADO rescindir este contrato de pleno direito, independentemente de qualquer medida "
+                       "judicial ou extrajudicial, considerando-se vencidas as demais obrigações vincendas, que serão "
+                       "exigidas de imediato."),
+        Bloco("texto", "**Parágrafo segundo.** Havendo a necessidade de propor-se ação judicial para cobrança dos "
+                       "honorários aqui estabelecidos, o valor principal será atualizado monetariamente pelo IGP-M, com "
+                       "acréscimo de juros de 1% ao mês, multa de 10% sobre o valor a ser executado e honorários "
+                       "advocatícios de 20% sobre o valor cobrado naquela demanda."),
         Bloco("subtitulo", "DA VIGÊNCIA E DA RESCISÃO"),
         Bloco("texto", "**Cláusula 9ª.** Este contrato tem vigência até o adimplemento das obrigações ajustadas e pode "
                        "ser rescindido a qualquer tempo por qualquer das partes, mediante aviso prévio de 30 (trinta) "
                        "dias, por escrito e com comprovante de entrega."),
         Bloco("texto", "**Subcláusula 1ª.** Na hipótese de rescisão antecipada pelo CONTRATANTE, este deverá pagar "
-                       "todos os valores pactuados neste contrato e, quanto aos honorários de êxito, percentual "
-                       "correspondente à parcela do serviço executada pelo CONTRATADO, nunca inferior a 50% "
-                       "(cinquenta por cento) do total. Os valores já recebidos pelo CONTRATADO não serão devolvidos."),
+                       "todos os valores pactuados neste contrato, bem como, para os valores pro êxito, um percentual "
+                       "correspondente à parcela do serviço que foi executada pelo CONTRATADO, nunca inferior a 50% "
+                       "(cinquenta por cento) do total. Em nenhum caso os valores já recebidos pelo CONTRATADO serão "
+                       "devolvidos ao CONTRATANTE."),
         Bloco("texto", "**Subcláusula 2ª.** Na hipótese de rescisão antecipada pelo CONTRATADO, haverá cobrança de "
                        "honorários proporcionais aos serviços prestados."),
         Bloco("subtitulo", "DA RESPONSABILIDADE"),
-        Bloco("texto", "**Cláusula 10ª.** O CONTRATADO não será responsabilizado por danos que sobrevierem das "
-                       "demandas que patrocinar, cabendo-lhe tão somente o emprego diligente de seus conhecimentos, "
-                       "meios e técnicas na defesa dos interesses do CONTRATANTE, **inexistindo qualquer garantia de "
-                       "resultado**."),
-        Bloco("texto", "**Cláusula 11ª.** O CONTRATADO não será responsabilizado por danos decorrentes do "
-                       "desconhecimento de informações e documentos substanciais ou da impossibilidade de contato com "
-                       "o CONTRATANTE, que deverá manter atualizadas suas informações cadastrais."),
-        Bloco("texto", "**Cláusula 12ª.** É obrigação do CONTRATANTE, sempre que solicitado, entregar ao CONTRATADO "
-                       "todos os documentos, provas, informações e subsídios necessários, em tempo hábil. Qualquer "
-                       "omissão ou negligência do CONTRATANTE será de sua inteira responsabilidade."),
+        Bloco("texto", "**Cláusula 10ª.** O CONTRATADO não será responsabilizado por quaisquer danos que sobrevierem "
+                       "das demandas que patrocinar, cabendo-lhe tão somente o emprego diligente de seus "
+                       "conhecimentos, meios e técnicas para a defesa dos interesses do CONTRATANTE, **inexistindo "
+                       "qualquer garantia de resultado**."),
+        Bloco("texto", "**Cláusula 11ª.** O CONTRATADO não será responsabilizado caso resultem danos por não tomar "
+                       "conhecimento de informações e documentos substanciais para a sua atividade ou em decorrência "
+                       "da impossibilidade de contato com o CONTRATANTE, que deverá manter atualizadas quaisquer "
+                       "informações relevantes para a demanda, bem como as informações cadastrais fornecidas."),
+        Bloco("texto", "**Cláusula 12ª.** É obrigação do CONTRATANTE, sempre que solicitado, entregar, fornecer ou "
+                       "disponibilizar ao CONTRATADO todos os documentos necessários, provas, informações e subsídios, "
+                       "em tempo hábil, para que este possa cumprir o objeto do presente contrato. Qualquer omissão ou "
+                       "negligência por parte do CONTRATANTE será de sua inteira responsabilidade, caso advenha algum "
+                       "prejuízo a seus interesses."),
         Bloco("subtitulo", "DO FORO"),
         Bloco("texto", f"**Cláusula 13ª.** Para dirimir quaisquer controvérsias oriundas deste contrato, as partes "
                        f"elegem o foro da comarca de {cidade}."),
@@ -623,33 +727,50 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
     return blocos[1:] if final else blocos
 
 
-def procuracao(c: dict, banco: str | None, final: bool = False) -> list[Bloco]:
+# ---------------------------------------------------------------- procuração (modelo do escritório)
+def procuracao(c: dict, banco: str | None, final: bool = False, tipo: str | None = None,
+               processo: str | None = None) -> list[Bloco]:
+    """Só existe para casos com processo (revisional ou defesa em execução)."""
     s = settings()
-    outorgados, varios = _qualif_outorgados()
+    tipo = "defesa_execucao" if tipo == "defesa_execucao" else "revisional"
     cidade = _v(s.escritorio_cidade)
+    outorgados, varios = _qualif_outorgados()
+    banco_up = _v(banco).upper()
+    lhe = "os OUTORGADOS seus procuradores; onde estes se apresentarem, outorgando-lhes" if varios else \
+        "o OUTORGADO seu procurador; onde este se apresentar, outorgando-lhe"
+    if tipo == "defesa_execucao":
+        acao = "junto à ação em que é executado(a)"
+        extras = "transigir, desistir, reconvir, discordar, ratificar, retificar, receber quantias e intimações, " \
+                 "dar quitação, opor embargos à execução, propor pedido contraposto"
+        fim = (f"na **AÇÃO DE EXECUÇÃO** movida por **{banco_up}**"
+               + (f", processo nº {processo}" if processo else ""))
+    else:
+        acao = f"junto à ação a ser proposta em face de {banco_up}"
+        extras = "transigir, desistir, discordar, ratificar, retificar, receber quantias e intimações, dar quitação"
+        fim = f"na **AÇÃO DE REVISÃO DE CONTRATO** a ser movida em desfavor de **{banco_up}**"
+    poderes = (f"**PODERES:** O OUTORGANTE nomeia e constitui {lhe} os necessários poderes para representá-lo, em "
+               f"juízo ou fora dele, {acao}, podendo, nesta ação, tudo praticar, requerer e assinar, com poderes para "
+               f"{extras}, acompanhar quaisquer recursos em todos os termos ou instâncias, responder perante "
+               f"qualquer repartição pública ou privada, autarquia ou órgão federal, estadual ou municipal no que se "
+               f"refere a esta ação em específico, e ainda praticar todos os demais atos que se fizerem necessários "
+               f"ao integral cumprimento do presente mandato, para o que confere os mais amplos poderes, bem como os "
+               f"contidos na cláusula *ad judicia*, podendo, ainda, substabelecer, no todo ou em parte, com ou sem "
+               f"reserva, os poderes ora conferidos, que se destinam especialmente à representação do OUTORGANTE "
+               f"{fim}{_ponto(fim)}")
     blocos = [
         Bloco("aviso", "MINUTA GERADA AUTOMATICAMENTE - REVISAR ANTES DE ENVIAR PARA ASSINATURA"),
         Bloco("titulo", "PROCURAÇÃO"),
         Bloco("texto", f"**OUTORGANTE:** {_qualif_cliente(c)}."),
         Bloco("texto", f"**OUTORGADO{'S' if varios else ''}:** {outorgados}."),
-        Bloco("texto", "**PODERES:** O OUTORGANTE nomeia e constitui "
-                       + ("os OUTORGADOS seus procuradores, outorgando-lhes " if varios
-                          else "o OUTORGADO seu procurador, outorgando-lhe ") +
-                       "os poderes da cláusula *ad judicia et extra* para representá-lo em juízo ou fora dele, "
-                       "podendo propor a ação, requerer, assinar, transigir, desistir, discordar, ratificar, "
-                       "retificar, receber quantias e intimações, dar quitação, firmar acordos, interpor e acompanhar "
-                       "recursos em todas as instâncias, responder perante qualquer repartição pública ou privada, "
-                       "autarquia ou órgão federal, estadual ou municipal, e praticar todos os demais atos "
-                       "necessários ao integral cumprimento deste mandato, podendo ainda substabelecer, no todo ou em "
-                       "parte, com ou sem reserva de poderes, especialmente para a propositura e o acompanhamento de "
-                       f"**AÇÃO REVISIONAL DE CONTRATO BANCÁRIO** em face de **{_v(banco).upper().rstrip(".")}**."),
+        Bloco("texto", poderes),
         Bloco("subtitulo", "DECLARAÇÃO DE HIPOSSUFICIÊNCIA ECONÔMICA"),
-        Bloco("texto", "Sob as penas da lei, nos termos dos arts. 98 e 99 do Código de Processo Civil, DECLARO que não "
-                       "disponho de recursos suficientes para pagar as custas, as despesas processuais e os "
-                       "honorários advocatícios sem prejuízo do sustento próprio e de minha família, razão pela qual "
-                       "requeiro os benefícios da gratuidade da justiça. Declaro ciência de que a contratação de "
-                       "advogado particular não impede a concessão do benefício (art. 99, § 4º, do CPC)."),
-        Bloco("texto", "Por ser expressão da verdade, assino a presente."),
+        Bloco("texto", "Sob as penas da lei e para que produza seus jurídicos e legais efeitos, atendendo ao disposto "
+                       "nos arts. 98 e 99 do Código de Processo Civil, especialmente para obter os benefícios da "
+                       "gratuidade da justiça, **DECLARO** que não disponho de rendimentos suficientes que me permitam "
+                       "pagar custas processuais, honorários advocatícios e valores de depósito recursal sem prejuízo "
+                       "do meu sustento e do de minha família, sendo, desta forma, considerado(a) juridicamente "
+                       "necessitado(a), e requeiro, portanto, o deferimento da gratuidade da justiça."),
+        Bloco("centro", "Por ser esta a expressão da verdade, assino a presente."),
         Bloco("centro", f"{cidade}, {data_extenso()}."),
         Bloco("assinatura", f"**OUTORGANTE**<br/>{_v(c.get('nome_completo')).upper()}"),
     ]
@@ -795,9 +916,12 @@ def proposta(lead: dict, valor_divida: float | None) -> list[Bloco]:
         Bloco("passos", linhas=[
             ["Análise completa", "Conferimos juros, tarifas e seguros do contrato, com cálculo comparado à taxa "
                                  "média do Banco Central."],
-            ["Ação revisional", f"Entramos com a ação para revisar o seu contrato com {banco}."],
-            ["Negociação", "Negociamos com o banco antes e durante o processo, buscando o melhor acordo para você."],
-            ["Acompanhamento até o fim", "Audiências, recursos e notícias do caso por aqui mesmo, no WhatsApp."],
+            {"defesa_execucao": ["Defesa na execução", f"Apresentamos a sua defesa no processo movido por {banco}."],
+             "extrajudicial": ["Negociação sem processo", f"Conduzimos a negociação da sua dívida com {banco}."]}
+            .get(tipo_servico(lead), ["Ação revisional", f"Entramos com a ação para revisar o seu contrato com {banco}."]),
+            *([["Negociação", "Negociamos com o banco antes e durante o processo, buscando o melhor acordo para "
+                               "você."]] if tem_processo(tipo_servico(lead)) else []),
+            ["Acompanhamento", "Notícias do caso por aqui mesmo, no WhatsApp."],
         ]),
         Bloco("subtitulo", "Investimento"),
         Bloco("resumo", "HONORÁRIOS", [
@@ -805,7 +929,8 @@ def proposta(lead: dict, valor_divida: float | None) -> list[Bloco]:
                          if n > 1 else f"**{brl(fixo)}** à vista"],
             ["De êxito", f"**{s.honorarios_exito_pct:g}% sobre a economia** que o caso gerar{exito_parc}. "
                          "Sem economia, não há êxito."],
-            ["Custas", "Pedimos a justiça gratuita. Custas só se o pedido for negado."],
+            ["Custas", "Pedimos a justiça gratuita. Custas só se o pedido for negado."
+             if tem_processo(tipo_servico(lead)) else "Sem custas de processo."],
         ]),
         Bloco("destaque", "**Como se calcula a economia:** é o valor que o banco cobra hoje menos o valor que você "
                           "efetivamente pagar ao final, por acordo ou por decisão judicial. *Exemplo hipotético, só "
@@ -851,60 +976,147 @@ def calcular_laudo(lead: dict, media_am: float | None, mes_ref: str | None) -> d
     }
 
 
-def pre_laudo(lead: dict, r: dict) -> list[Bloco]:
-    nome = _v((lead.get("contratante") or {}).get("nome_completo") or lead.get("nome")).upper()
+def pre_laudo(lead: dict, r: dict, tipo: str | None = None) -> list[Bloco]:
+    """Laudo de cálculo (parecer técnico) no modelo do escritório. Os números são calculados pelo sistema; os recortes
+    de tela (contrato, Calculadora do Cidadão, SGS) ficam marcados para o advogado inserir no DOCX."""
+    s = settings()
+    c = lead.get("contratante") or {}
+    nome = _v(c.get("nome_completo") or lead.get("nome")).upper()
+    banco = _v(lead.get("banco")).upper()
+    defesa = tipo == "defesa_execucao"
     pct = lambda x: f"{x:.2f}%".replace(".", ",") if x is not None else PREENCHER  # noqa: E731
+    modalidade = MODALIDADES.get(lead.get("modalidade") or "", PREENCHER)
     significativa = (r["multiplo"] or 0) >= 1.25
+    pp = r["taxa_real_aa"] - r["media_aa"]
+    cidade = _v(s.escritorio_cidade)
+    pagas, n = r["pagas"], r["n"]
+    taxa_ctr = r["taxa_contratada_am"]
+    conclusoes = [
+        (f"A taxa de juros cobrada realmente no contrato foi **SIGNIFICATIVAMENTE SUPERIOR** à taxa média de mercado "
+         f"divulgada pelo Banco Central, ficando **{pct(pp).replace('%', '')} pontos percentuais** a maior "
+         f"({pct(r['taxa_real_aa'])} - {pct(r['media_aa'])} = {pct(pp)}), o que é considerado pela jurisprudência "
+         f"como taxa abusiva;") if significativa else
+        (f"A taxa de juros cobrada realmente no contrato ficou {pct(pp).replace('%', '')} pontos percentuais acima "
+         f"da taxa média de mercado divulgada pelo Banco Central ({pct(r['taxa_real_aa'])} - {pct(r['media_aa'])});"),
+        f"O cálculo da revisão utilizou-se dos juros de {pct(r['media_aa'])} ao ano e {pct(r['media_am'])} ao mês, em "
+        f"consonância com a taxa média de mercado do BACEN para o período da contratação;",
+        f"O mencionado cálculo atestou um excesso cobrado de **{brl(r['excesso_total'])}** na origem do contrato a "
+        f"título de juros remuneratórios;",
+    ]
+    if pagas:
+        conclusoes += [
+            f"Considerando que {pagas} parcelas já foram quitadas, e considerando ainda que o excesso por parcela foi "
+            f"de {brl(r['excesso_parcela'])}, é correto concluir que o banco deve ressarcir ao consumidor o valor de "
+            f"{brl(r['pago_a_maior'])}, o que, à luz do que dispõe o artigo 42, parágrafo único, do CDC, deve ocorrer "
+            f"de forma dobrada, perfazendo a monta de **{brl(r['pago_a_maior_dobro'])}**;",
+            f"Considerando que o consumidor já pagou {brl(r['pago_a_maior'])} do excesso de {brl(r['excesso_total'])} "
+            f"cobrado de forma irregular desde a constituição do contrato, além de devolver o valor pago (ou compensar "
+            f"do saldo ainda devedor), deve ocorrer a revisão do contrato para declarar o excesso e extirpar do pacto a "
+            f"diferença, a saber: **{brl(r['a_excluir'])}**;",
+        ]
+    conclusoes.append(
+        "Por fim, acolhidos os embargos para, na forma desta análise técnica, revisar o contrato e excluir a cobrança "
+        "dos encargos abusivos demonstrados nas alíneas acima, o valor executado deve ser recalculado, com a exclusão "
+        "do excesso apurado." if defesa else
+        "Por fim, havendo a procedência da ação para, na forma desta análise técnica, revisar o contrato e excluir a "
+        "cobrança dos encargos abusivos demonstrados nas alíneas acima, deve ocorrer o reparcelamento do saldo devedor "
+        "pelo mesmo prazo ainda faltante, nas mesmas datas ajustadas no contrato original.")
     return [
-        Bloco("aviso", "MINUTA DE PRÉ-LAUDO GERADA AUTOMATICAMENTE - CONFERIR COM O CONTRATO E A CALCULADORA DO "
-                       "CIDADÃO (BACEN) ANTES DE JUNTAR AO PROCESSO"),
-        Bloco("texto", f"**Autor(a):** {nome}<br/>**Demandado:** {_v(lead.get('banco')).upper()}<br/>"
-                       f"**Objeto:** Analisar a taxa de juros<br/>**Contrato:** {PREENCHER} - contratado em "
-                       f"{_v(lead.get('mes_contratacao'))}"),
-        Bloco("titulo", "PARECER TÉCNICO PRELIMINAR"),
-        Bloco("subtitulo", "1. INTRODUÇÃO"),
-        Bloco("texto", "Documento técnico que analisa a taxa de juros remuneratórios do contrato em quatro etapas: "
-                       "(i) taxa pactuada; (ii) taxa realmente praticada, calculada a partir do valor financiado, do "
-                       "prazo e da parcela; (iii) taxa média de mercado do Banco Central para a modalidade e o mês da "
-                       "contratação; e (iv) recálculo da parcela aplicando a taxa média de mercado, referência adotada "
-                       "pelo STJ no REsp nº 1.061.530/RS."),
-        Bloco("subtitulo", "2. DADOS DO CONTRATO"),
-        Bloco("tabela", linhas=[
-            ["Valor financiado", brl(r["valor_financiado"])],
-            ["Parcela cobrada", brl(r["parcela"])],
-            ["Prazo / parcelas pagas", f"{r['n']} meses / {r['pagas']} pagas"],
-            ["Taxa pactuada (contrato)", pct(r["taxa_contratada_am"]) + " a.m." if r["taxa_contratada_am"]
-             else f"{PREENCHER} (recortar do contrato)"],
+        Bloco("aviso", "MINUTA DE LAUDO GERADA AUTOMATICAMENTE - CONFERIR OS NÚMEROS NA CALCULADORA DO CIDADÃO (BACEN), "
+                       "INSERIR OS RECORTES INDICADOS E REVISAR ANTES DE JUNTAR AO PROCESSO"),
+        Bloco("texto", f"**{'Embargante' if defesa else 'Autor(a)'}:** {nome}<br/>"
+                       f"**{'Embargado' if defesa else 'Demandado'}:** {banco}<br/>**Objeto:** Analisar a taxa de juros"),
+        Bloco("espaco", "150"),
+        Bloco("titulo", "PARECER TÉCNICO"),
+        Bloco("centro", f"Contrato nº {_v(lead.get('numero_contrato'))}"),
+        Bloco("espaco", "150"),
+        Bloco("direita", f"{cidade}, {data_extenso()}."),
+        Bloco("quebra"),
+        Bloco("subtitulo", "1. Introdução"),
+        Bloco("texto", "Trata-se de documento técnico que se propõe a analisar de forma isolada a correção e a legalidade "
+                       f"da taxa de juros remuneratórios pactuada no contrato nº {_v(lead.get('numero_contrato'))}. Para "
+                       "tanto, dividiu-se a análise em quatro tópicos: no primeiro, procurou-se identificar a taxa que "
+                       "foi ajustada no contrato, demonstrando-se através de recorte do instrumento e da juntada em "
+                       "anexo de seu conteúdo integral; no segundo, operou-se o cálculo da taxa de juros junto à "
+                       "Calculadora do Cidadão do BACEN para conferir a correção da taxa pactuada na cédula contratual; "
+                       "no terceiro, procurou-se identificar a taxa média de mercado do BACEN, também demonstrada "
+                       "através de recorte e com referência da fonte de consulta; e, no quarto, apresentou-se o recálculo "
+                       "do financiamento aplicando a taxa média de mercado (considerada como parâmetro pelo REsp nº "
+                       "1.061.530/RS) sobre o valor tomado de crédito pelo consumidor no caso concreto. Ao final, "
+                       "apresentaram-se os pontos conclusivos da análise."),
+        Bloco("subtitulo", "2. Taxa de juros remuneratórios fixada no contrato"),
+        Bloco("texto", "A taxa de juros remuneratórios está indicada no contrato (instrumento que vai anexo na "
+                       "íntegra). A referida taxa está acompanhada do seu equivalente pelo CET, mas, para fins deste "
+                       "cálculo, levou-se em consideração o encargo aplicado na sua forma simples."),
+        Bloco("texto", (f"No recorte da cédula demonstrado abaixo, comprova-se o ajuste da taxa em **{pct(taxa_ctr)} ao "
+                        f"mês** e **{pct(bacen.mensal_para_anual(taxa_ctr))} ao ano**:") if taxa_ctr else
+                       f"No recorte da cédula demonstrado abaixo, comprova-se o ajuste da taxa em {PREENCHER} ao mês e "
+                       f"{PREENCHER} ao ano:"),
+        Bloco("recorte", "Recorte do contrato com a taxa de juros mensal e anual e o CET"),
+        Bloco("texto", "Conforme o entendimento exarado no REsp paradigma nº 1.061.530/RS, de relatoria da Ministra "
+                       "Nancy Andrighi, a taxa de juros remuneratórios, para não ser considerada abusiva, deve guardar "
+                       "equiparação com a taxa média de mercado publicada mês a mês pelo Banco Central do Brasil. "
+                       "Admite-se uma tolerância em caso de a referida taxa contratual ser superior. No entanto, refere o "
+                       "mencionado precedente que, quando a taxa pactuada ultrapassar significativamente a taxa média de "
+                       "mercado, torna-se possível a revisão do contrato."),
+        Bloco("subtitulo", "3. Taxa de juros realmente praticada no contrato"),
+        Bloco("texto", "A taxa de juros remuneratórios indicada no contrato é virtual, ou seja, nem sempre guarda relação "
+                       "com o percentual de juros que foi cobrado no mundo real. Para apurá-lo, é necessário realizar o "
+                       "cálculo dos juros, indicando o valor tomado de crédito, o prazo e a parcela cobrada pela "
+                       "instituição financeira."),
+        Bloco("texto", "A ferramenta mais confiável para a realização deste cálculo é a Calculadora do Cidadão, "
+                       "disponibilizada no site do Banco Central do Brasil. No caso concreto, os parâmetros utilizados "
+                       "são os mais simples, já que se trata de financiamento com prestações fixas."),
+        Bloco("tabela", linhas=[["Valor tomado de crédito", brl(r["valor_financiado"])],
+                                ["Prazo", f"{n} meses"], ["Parcela cobrada", brl(r["parcela"])],
+                                ["Taxa realmente praticada", f"{pct(r['taxa_real_am'])} ao mês"]]),
+        Bloco("texto", f"Dessa forma, aplicando as informações corretas no sistema, a taxa de juros encontrada como "
+                       f"sendo a REALMENTE PRATICADA foi de **{pct(r['taxa_real_am'])} ao mês**, veja:"),
+        Bloco("recorte", "Tela da Calculadora do Cidadão (financiamento com prestações fixas), com o campo da taxa "
+                         "calculado pelo sistema"),
+        Bloco("texto", f"Convertida para a periodicidade anual pela fórmula dos juros compostos [(1 + i)^12 - 1], a "
+                       f"taxa realmente praticada equivale a **{pct(r['taxa_real_aa'])} ao ano**. Encontrada a taxa real "
+                       f"praticada no contrato, tanto na sua periodicidade mensal quanto anual, passa-se a investigar a "
+                       f"taxa média de mercado do BACEN."),
+        Bloco("subtitulo", "4. Taxa média de mercado do BACEN"),
+        Bloco("tabela", linhas=[["Código da série (SGS)", _v(r["serie"])], ["Período", _v(r["mes_ref"])],
+                                ["Modalidade", f"Pessoas físicas - {modalidade}"], ["Tipo de encargo", "Pré-fixado"],
+                                ["Valor contratado", brl(r["valor_financiado"])]]),
+        Bloco("recorte", "Recorte da consulta à série no SGS do Banco Central"),
+        Bloco("texto", f"Ao realizar a consulta ao site do Banco Central - BACEN, utilizando os dados contratuais, "
+                       f"constatou-se que a TAXA MÉDIA DE MERCADO em {_v(r['mes_ref'])} (data da celebração do "
+                       f"contrato), para a modalidade do crédito concedido (pessoas físicas - crédito com recursos "
+                       f"livres - {modalidade}), foi de **{pct(r['media_aa'])} ao ano**, o que equivale, na "
+                       f"periodicidade mensal, a **{pct(r['media_am'])} ao mês**."),
+        Bloco("texto", "Neste ponto, deflagra-se **SIGNIFICATIVA DIFERENÇA** entre a taxa cobrada e a taxa média de "
+                       "mercado, o que torna o contrato deveras prejudicial ao consumidor." if significativa else
+                       "Neste ponto, verifica-se que a taxa cobrada supera a taxa média de mercado."),
+        Bloco("subtitulo", "5. Recálculo das prestações pela Calculadora do Cidadão"),
+        Bloco("texto", "Uma vez encontrada a taxa média de mercado na periodicidade mensal, passou-se a executar o "
+                       "cálculo aplicando esta taxa sobre o valor tomado de crédito. **O objetivo deste cálculo é apurar "
+                       "o valor incontroverso da prestação.** Para isso, utilizou-se a Calculadora do Cidadão do BACEN:"),
+        Bloco("recorte", "Tela da Calculadora do Cidadão com a taxa média de mercado e a parcela recalculada"),
+        Bloco("texto", f"Aplicando-se a taxa média de mercado do BACEN, o sistema gera automaticamente o valor da "
+                       f"parcela. No caso concreto, o valor da prestação gerada foi de **{brl(r['pmt_media'])}**, "
+                       f"inferior à parcela cobrada no contrato. A diferença está demonstrada na planilha abaixo:"),
+        Bloco("tabela", "cabecalho,total", linhas=[
+            ["Termos contratuais", "% / R$", "Como deveria ser", "% / R$"],
+            ["Taxa de juros efetiva ao mês", pct(r["taxa_real_am"]), "Taxa de juros efetiva ao mês", pct(r["media_am"])],
+            ["Valor total do empréstimo", brl(r["valor_financiado"]), "Valor total do empréstimo",
+             brl(r["valor_financiado"])],
+            ["Valor da prestação mensal", brl(r["parcela"]), "Valor da prestação mensal", brl(r["pmt_media"])],
+            ["Quantidade de prestações", str(n), "Quantidade de prestações", str(n)],
+            ["Valor final do empréstimo", brl(r["parcela"] * n), "Valor final do empréstimo", brl(r["pmt_media"] * n)],
+            ["", "", "Valor cobrado a maior (total)", brl(r["excesso_total"])],
         ]),
-        Bloco("subtitulo", "3. TAXA REALMENTE PRATICADA"),
-        Bloco("texto", f"Com o valor financiado, o prazo e a parcela cobrada (sistema de prestações fixas - Tabela "
-                       f"Price), a taxa efetivamente praticada é de **{pct(r['taxa_real_am'])} ao mês**, equivalente a "
-                       f"**{pct(r['taxa_real_aa'])} ao ano**. Conferir na Calculadora do Cidadão do BACEN e anexar o "
-                       f"recorte da tela."),
-        Bloco("subtitulo", "4. TAXA MÉDIA DE MERCADO (BACEN)"),
-        Bloco("texto", f"Série SGS nº {r['serie'] or PREENCHER} (taxa média mensal, recursos livres, pessoa física, "
-                       f"modalidade {MODALIDADES.get(lead.get('modalidade') or '', PREENCHER)}), referência {r['mes_ref']}: **{pct(r['media_am'])} ao "
-                       f"mês**, equivalente a **{pct(r['media_aa'])} ao ano**. Anexar o recorte da consulta ao SGS."),
-        Bloco("subtitulo", "5. RECÁLCULO PELA TAXA MÉDIA"),
-        Bloco("tabela", linhas=[
-            ["Parcela recalculada pela taxa média", brl(r["pmt_media"])],
-            ["Excesso por parcela", brl(r["excesso_parcela"])],
-            ["Excesso no contrato inteiro", brl(r["excesso_total"])],
-            [f"Excesso já pago ({r['pagas']} parcelas)", brl(r["pago_a_maior"])],
-            ["Excesso já pago, em dobro (art. 42, p.u., CDC)", brl(r["pago_a_maior_dobro"])],
-            [f"Excesso a excluir das {r['n'] - r['pagas']} parcelas restantes", brl(r["a_excluir"])],
-        ]),
-        Bloco("subtitulo", "6. CONCLUSÃO PRELIMINAR"),
-        Bloco("texto", (f"A taxa praticada ({pct(r['taxa_real_aa'])} a.a.) é **{r['multiplo']} vezes** a taxa média de "
-                        f"mercado ({pct(r['media_aa'])} a.a.), diferença de "
-                        f"{pct(r['taxa_real_aa'] - r['media_aa'])} pontos percentuais ao ano, o que indica "
-                        + ("**diferença significativa**, apta a fundamentar o pedido revisional."
-                           if significativa else
-                           "diferença **pouco expressiva**: avaliar outras teses (tarifas, seguros) antes de ajuizar."))),
-        Bloco("texto", "Notas para o advogado: (a) se o valor financiado incluir tarifas, IOF e seguros, a taxa "
-                       "calculada se aproxima do CET; (b) a repetição em dobro independe de má-fé apenas para "
-                       "cobranças posteriores a 30/03/2021 (STJ, EAREsp 676.608/RS) - ajustar o cálculo conforme as "
-                       "datas dos pagamentos; (c) valores sem correção monetária."),
+        Bloco("subtitulo", "6. Conclusão"),
+        Bloco("texto", "Com base na análise dos valores e cláusulas contratuais postos em estudo, concluímos que:"),
+        *[Bloco("texto", f"**{'abcdefgh'[i]})** {t}") for i, t in enumerate(conclusoes)],
+        Bloco("direita", "Sendo o que tinha a analisar."),
+        Bloco("destaque", "**Nota interna (apagar antes de juntar):** se o valor financiado incluir tarifas, IOF e "
+                          "seguros, a taxa calculada se aproxima do CET; a devolução em dobro independe de má-fé apenas "
+                          "para cobranças posteriores a 30/03/2021 (STJ, EAREsp 676.608/RS), então ajuste o cálculo "
+                          "conforme as datas dos pagamentos; valores sem correção monetária."),
     ]
 
 
@@ -925,16 +1137,22 @@ async def gerar_pacote(contact_id: str, lead: dict, fechamento: bool) -> list[tu
     saida: list[tuple[str, bytes, str]] = []
     primeiro = (lead.get("contratante") or {}).get("nome_completo") or lead.get("nome") or "cliente"
     tag = primeiro.split(" ")[0].lower()
+    c = lead.get("contratante") or {}
+    tipo = tipo_servico(c) if c.get("tipo_servico") else tipo_servico(lead)
+    processo = c.get("numero_processo") or lead.get("numero_processo")
     if fechamento:
-        c = lead.get("contratante") or {}
         divida = c.get("valor_divida") or lead.get("valor_divida_atual")
-        for nome, blocos in (("contrato", contrato(c, lead.get("banco"), divida)),
-                             ("procuracao", procuracao(c, lead.get("banco")))):
+        docs = [("contrato", contrato(c, lead.get("banco"), divida, tipo=tipo, processo=processo))]
+        if tem_processo(tipo):  # procuração só quando há processo (revisional ou defesa em execução)
+            docs.append(("procuracao", procuracao(c, lead.get("banco"), tipo=tipo, processo=processo)))
+        for nome, blocos in docs:
             pdf, dx = render_pdf(blocos), render_docx(blocos)
             salvar(contact_id, nome, pdf, dx)
             saida += [(f"{nome}-{tag}.pdf", pdf, "application/pdf"),
                       (f"{nome}-{tag}.docx", dx,
                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document")]
+    if not tem_processo(tipo):
+        return saida  # sem processo, sem laudo
     media = None
     if lead.get("modalidade") in bacen.SERIES and lead.get("mes_contratacao"):
         try:
@@ -943,10 +1161,10 @@ async def gerar_pacote(contact_id: str, lead: dict, fechamento: bool) -> list[tu
             log.exception("BACEN indisponível para o pré-laudo")
     r = calcular_laudo(lead, *(media or (None, None)))
     if r:
-        blocos = pre_laudo(lead, r)
+        blocos = pre_laudo(lead, r, tipo)
         pdf, dx = render_pdf(blocos), render_docx(blocos)
-        salvar(contact_id, "pre-laudo", pdf, dx)
-        saida += [(f"pre-laudo-{tag}.pdf", pdf, "application/pdf"),
-                  (f"pre-laudo-{tag}.docx", dx,
+        salvar(contact_id, "laudo", pdf, dx)
+        saida += [(f"laudo-{tag}.pdf", pdf, "application/pdf"),
+                  (f"laudo-{tag}.docx", dx,
                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document")]
     return saida

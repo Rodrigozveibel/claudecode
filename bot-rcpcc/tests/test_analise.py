@@ -110,7 +110,7 @@ def test_contrato_tem_resumo_visual_law_e_verdana():
     resumo = next(b for b in blocos if b.tipo == "resumo")
     linhas = dict(resumo.linhas)
     assert "10x de R$ 197,00" in linhas["Honorários iniciais"] and "15/01/2027" in linhas["Honorários iniciais"]
-    assert "Banco Pan S.A.," in linhas["O que fazemos"]
+    assert "Banco Pan S.A.:" in linhas["O que fazemos"]
     assert "garantir resultado" in linhas["Resultado"]
     pdf = documentos.render_pdf(blocos)
     fontes = {str(f.get_object().get("/BaseFont")) for p in PdfReader(io.BytesIO(pdf)).pages
@@ -130,3 +130,45 @@ def test_contrato_em_nome_do_escritorio_e_procuracao_aos_advogados(monkeypatch):
     assert "**OUTORGADOS:** **RODRIGO ZVEIBEL GONÇALVES**" in proc and "**FULANA DE TAL**, OAB/SP 1.234" in proc
     assert "advogados integrantes da sociedade **R ZVEIBEL ADVOGADOS**" in proc and "outorgando-lhes" in proc
     config.settings.cache_clear()
+
+
+def test_procuracao_e_laudo_so_quando_ha_processo(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+
+    async def media(*a):
+        return 1.46, "11/2020"
+    monkeypatch.setattr(documentos.bacen, "taxa_media_bacen", media)
+    base = {"nome": "Maria", "banco": "Banco X", "modalidade": "veiculo", "mes_contratacao": "11/2020",
+            "valor_financiado": 31990, "parcela": 1027, "n_parcelas": 48, "parcelas_pagas": 20,
+            "contratante": {"nome_completo": "Maria Teste", "forma_pagamento": "avista"}}
+    nomes = lambda lead: {n for n, _, _ in asyncio.run(documentos.gerar_pacote("t", lead, True))}  # noqa: E731
+    assert {"contrato-maria.pdf", "procuracao-maria.pdf", "laudo-maria.pdf"} <= nomes(base)
+    ext = nomes(base | {"tipo_servico": "extrajudicial"})
+    assert "contrato-maria.pdf" in ext and not any(n.startswith(("procuracao", "laudo")) for n in ext)
+
+    exe = " ".join(b.texto for b in documentos.procuracao({"nome_completo": "Maria"}, "Banco X S.A.", True,
+                                                          "defesa_execucao", "1000123-45.2026.8.26.0625"))
+    assert "**AÇÃO DE EXECUÇÃO** movida por **BANCO X S.A.**, processo nº 1000123-45.2026.8.26.0625." in exe
+    assert "opor embargos" in exe and "Código de Processo Civil" in exe and "1060" not in exe
+    rev = " ".join(b.texto for b in documentos.procuracao({"nome_completo": "Maria"}, "Banco X", True))
+    assert "**AÇÃO DE REVISÃO DE CONTRATO** a ser movida em desfavor de **BANCO X**." in rev and "reconvir" not in rev
+
+    c = " ".join(b.texto for b in documentos.contrato({"nome_completo": "M", "forma_pagamento": "parcelado",
+                                                       "parcelas": 10}, "Banco X", 25000, "31/01/2027", True,
+                                                      "extrajudicial"))
+    assert "NEGOCIAÇÃO EXTRAJUDICIAL" in c and "da última em 31/10/2027" in c and "custas judiciais" not in c
+    assert "1% (um por cento) ao mês" in c and "IGP-M" in c
+
+
+def test_laudo_segue_o_modelo(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    lead = {"nome": "Maria", "banco": "Banco X", "modalidade": "veiculo", "valor_financiado": 31990, "parcela": 1027,
+            "n_parcelas": 48, "parcelas_pagas": 20, "numero_contrato": "371696735"}
+    r = documentos.calcular_laudo(lead, 1.46, "11/2020")
+    blocos = documentos.pre_laudo(lead, r)
+    t = " ".join((b.texto or "") + str(b.linhas or "") for b in blocos)
+    assert "PARECER TÉCNICO" in t and "Contrato nº 371696735" in t and "Valor cobrado a maior (total)" in t
+    assert "**a)**" in t and "**f)**" in t and "Sendo o que tinha a analisar." in t and "reparcelamento" in t
+    assert sum(b.tipo == "recorte" for b in blocos) == 4
+    assert "Embargante" in " ".join(b.texto for b in documentos.pre_laudo(lead, r, "defesa_execucao"))
+    assert documentos.render_pdf(blocos)[:4] == b"%PDF" and documentos.render_docx(blocos)[:2] == b"PK"

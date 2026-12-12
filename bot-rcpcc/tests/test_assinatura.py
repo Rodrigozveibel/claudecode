@@ -55,7 +55,7 @@ def test_versao_final_sem_aviso_de_minuta_e_com_vencimento(monkeypatch, tmp_path
     _cfg(monkeypatch, tmp_path)
     blocos = documentos.contrato(CONTRATANTE, "Banco X", 25000, vencimento="10/01/2099", final=True)
     textos = " ".join(b.texto for b in blocos)
-    assert "MINUTA" not in textos and "primeira parcela em 10/01/2099" in textos
+    assert "MINUTA" not in textos and "vencimento da primeira em 10/01/2099" in textos
     assert not documentos.pendentes(blocos)
     assert documentos.pendentes(documentos.contrato(CONTRATANTE, "Banco X", 25000))  # minuta: sem vencimento
     assert "MINUTA" not in " ".join(b.texto for b in documentos.procuracao(CONTRATANTE, "Banco X", final=True))

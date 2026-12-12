@@ -63,6 +63,11 @@ LEAD_FIELDS = {
     "cobranca_judicial": _nullable("boolean", "Já recebeu cobrança/ação judicial"),
     "cartoes_bloqueados": _nullable("boolean", "Cartões de crédito/débito bloqueados pelo banco"),
     "motivo_inadimplencia": _nullable("string", "O que impediu de pagar (desemprego, doença...) - vai para a ação"),
+    "tipo_servico": _nullable("string", "revisional: o lead quer processar o banco; defesa_execucao: o banco já "
+                                        "cobra na Justiça (execução, citação, penhora); extrajudicial: só negociação, "
+                                        "sem processo", enum=["revisional", "defesa_execucao", "extrajudicial"]),
+    "numero_processo": _nullable("string", "Nº do processo, se o banco já processou o lead"),
+    "numero_contrato": _nullable("string", "Nº do contrato bancário, se aparecer no documento"),
     "observacoes": _nullable("string", "Resumo livre do caso"),
 }
 
@@ -142,6 +147,12 @@ TOOLS = [
                 "forma_pagamento": {"type": "string", "enum": ["avista", "parcelado"]},
                 "parcelas": _nullable("integer", "Nº de parcelas do honorário inicial, se parcelado"),
                 "documentos_recebidos": {"type": "boolean", "description": "Já mandou os documentos do checklist"},
+                "tipo_servico": {"type": "string", "enum": ["revisional", "defesa_execucao", "extrajudicial"],
+                                 "description": "revisional: vamos processar o banco (contrato + procuração + "
+                                                "laudo); defesa_execucao: o banco já executa o cliente na Justiça "
+                                                "(contrato + procuração + laudo); extrajudicial: só negociação, sem "
+                                                "processo (só contrato)"},
+                "numero_processo": _nullable("string", "Nº do processo de execução, se houver"),
             }),
     _strict("transferir_atendimento",
             "Transferência acolhedora para a equipe da área (depois de pegar nome e um resumo curto).",
@@ -396,7 +407,7 @@ async def _enviar_documentos(ctx: Contexto, fechamento: bool) -> list[str]:
                 log.exception("Falha ao enviar %s ao advogado", nome)
     if fechamento and s.enviar_documentos_ao_cliente:
         for nome, dados, mime in pacote:
-            if nome.endswith(".pdf") and not nome.startswith("pre-laudo"):
+            if nome.endswith(".pdf") and not nome.startswith("laudo"):
                 await digisac.enviar_arquivo(ctx.contact_id, dados, mime, nome, ctx.service_id)
     return nomes
 
@@ -522,15 +533,27 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                 return json.dumps({"ok": False, "erro": "CPF inválido. Peça para o lead conferir e reenviar."})
             lead = db.get_lead(ctx.contact_id)
             lead["contratante"] = args
+            lead["tipo_servico"] = args.get("tipo_servico") or lead.get("tipo_servico") or "revisional"
+            if args.get("numero_processo"):
+                lead["numero_processo"] = args["numero_processo"]
             if args.get("banco"):
                 lead["banco"] = args["banco"]
             db.salvar_lead(ctx.contact_id, lead, lead.get("_score"), "fechado")
-            faltam = [k for k, v in args.items() if v in (None, "") and k not in ("nacionalidade", "parcelas")]
+            faltam = [k for k, v in args.items()
+                      if v in (None, "") and k not in ("nacionalidade", "parcelas", "numero_processo")]
+            com_processo = documentos.tem_processo(lead["tipo_servico"])
+            papeis = "contrato e procuração" if com_processo else "contrato"
+            os_papeis = "o contrato e a procuração" if com_processo else "o contrato"
+            preparando = ("o contrato e a procuração estão sendo preparados" if com_processo
+                          else "o contrato está sendo preparado")
             ctx.status_novo = "fechado"
             prop = lead.get("proposta") or {}
             pag = args["forma_pagamento"] + (f" {args['parcelas']}x" if args.get("parcelas") else "")
-            await _avisar_advogado(ctx, "CONTRATO FECHADO - emitir contrato, procuração e cobrança",
+            await _avisar_advogado(ctx, f"CONTRATO FECHADO - emitir {papeis} e cobrança",
                                    f"{args['nome_completo']} | CPF {args['cpf']}\n"
+                                   f"Serviço: {documentos.SERVICOS[lead['tipo_servico']]}"
+                                   + (f" (processo {args['numero_processo']})" if args.get("numero_processo") else "")
+                                   + "\n"
                                    f"Inicial: {(prop.get('inicial') or {}).get('valor_fmt')} ({pag})\n"
                                    f"Êxito: {(prop.get('exito') or {}).get('pct_sobre_economia')}% da economia\n"
                                    f"Documentos recebidos: {'sim' if args['documentos_recebidos'] else 'NÃO'}\n"
@@ -551,13 +574,13 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                 await digisac.transferir_ticket(ctx.contact_id, f"FECHADO ({pag}). Contrato aguardando aprovação "
                                                                 "para ir ao ZapSign; depois, emitir a cobrança.")
                 return json.dumps({"ok": True, "faltando": faltam, "instrucao": (
-                    "Agradeça e comemore a decisão. Diga que o contrato e a procuração estão sendo preparados e "
+                    f"Agradeça e comemore a decisão. Diga que {preparando} e "
                     "que o link para assinar pelo celular chega aqui mesmo em breve (fora do horário comercial, "
                     "no próximo dia útil). Depois da assinatura, a equipe envia as instruções de pagamento. Se "
                     "faltar algum dado, peça agora.")}, ensure_ascii=False)
-            await digisac.transferir_ticket(ctx.contact_id, f"FECHADO ({pag}). Emitir contrato/procuração/cobrança.")
+            await digisac.transferir_ticket(ctx.contact_id, f"FECHADO ({pag}). Emitir {papeis} e cobrança.")
             return json.dumps({"ok": True, "faltando": faltam,
-                               "instrucao": "Agradeça, diga que a equipe envia agora o contrato e a procuração "
+                               "instrucao": f"Agradeça, diga que a equipe envia agora {os_papeis} "
                                             "para assinatura digital e as instruções de pagamento por aqui."})
 
         if nome == "transferir_atendimento":

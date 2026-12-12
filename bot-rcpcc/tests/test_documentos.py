@@ -42,7 +42,7 @@ def test_pacote_completo_no_timbrado(monkeypatch, tmp_path):
     monkeypatch.setattr(D.bacen, "taxa_media_bacen", media)
     pacote = asyncio.run(D.gerar_pacote("c1", LEAD, fechamento=True))
     nomes = [n for n, _, _ in pacote]
-    assert {"contrato-maria.pdf", "procuracao-maria.pdf", "pre-laudo-maria.pdf", "contrato-maria.docx"} <= set(nomes)
+    assert {"contrato-maria.pdf", "procuracao-maria.pdf", "laudo-maria.pdf", "contrato-maria.docx"} <= set(nomes)
     texto = "".join(p.extract_text() for p in PdfReader(io.BytesIO(dict((n, b) for n, b, _ in pacote)
                                                                     ["contrato-maria.pdf"])).pages)
     texto = " ".join(texto.split())

@@ -83,6 +83,7 @@ def valores_iniciais(cid: str) -> dict:
     v.update(nacionalidade=c.get("nacionalidade") or "brasileiro(a)", banco=lead.get("banco") or c.get("banco") or "",
              valor_divida=(f"{divida:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") if divida else ""),
              forma_pagamento=c.get("forma_pagamento") or "parcelado",
+             tipo_servico=documentos.tipo_servico(lead), numero_processo=lead.get("numero_processo") or "",
              parcelas=str(c.get("parcelas") or s.honorarios_parcelas_max),
              vencimento=(datetime.now(ZoneInfo(s.fuso)).date() + timedelta(days=s.vencimento_dias)).isoformat())
     return v
@@ -90,8 +91,11 @@ def valores_iniciais(cid: str) -> dict:
 
 def ler_formulario(corpo: bytes) -> dict:
     q = parse_qs(corpo.decode("utf-8", "replace"), keep_blank_values=True)
-    return {k: (q.get(k) or [""])[0].strip() for k, _ in CAMPOS + [("forma_pagamento", ""), ("parcelas", ""),
-                                                                    ("vencimento", "")]}
+    extras = [("forma_pagamento", ""), ("parcelas", ""), ("vencimento", ""), ("tipo_servico", ""),
+              ("numero_processo", "")]
+    f = {k: (q.get(k) or [""])[0].strip() for k, _ in CAMPOS + extras}
+    f["tipo_servico"] = f["tipo_servico"] or "revisional"
+    return f
 
 
 def validar(f: dict) -> list[str]:
@@ -101,6 +105,8 @@ def validar(f: dict) -> list[str]:
         erros.append("CPF inválido")
     if f.get("valor_divida") and not _brl_para_float(f["valor_divida"]):
         erros.append("Dívida atual: use um valor como 45.000,00")
+    if f.get("tipo_servico") not in documentos.SERVICOS:
+        erros.append("Escolha o tipo de serviço")
     if f.get("forma_pagamento") not in ("avista", "parcelado"):
         erros.append("Escolha a forma de pagamento")
     if f.get("forma_pagamento") == "parcelado":
@@ -151,18 +157,25 @@ async def _enviar(token: str, a: dict, cid: str, f: dict) -> dict:
              parcelas=int(f["parcelas"]) if f["forma_pagamento"] == "parcelado" else None,
              valor_divida=_brl_para_float(f["valor_divida"]))
     venc = date.fromisoformat(f["vencimento"]).strftime("%d/%m/%Y")
-    lead.update(contratante=c, banco=f["banco"])
+    tipo, processo = f["tipo_servico"], f.get("numero_processo") or None
+    c.update(tipo_servico=tipo, numero_processo=processo)
+    lead.update(contratante=c, banco=f["banco"], tipo_servico=tipo, numero_processo=processo)
     db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
 
-    contrato = documentos.contrato(c, f["banco"], c["valor_divida"], vencimento=venc, final=True)
-    procuracao = documentos.procuracao(c, f["banco"], final=True)
-    if documentos.pendentes(contrato) or documentos.pendentes(procuracao):
+    contrato = documentos.contrato(c, f["banco"], c["valor_divida"], vencimento=venc, final=True, tipo=tipo,
+                                   processo=processo)
+    # procuração só quando há processo (revisional ou defesa em execução)
+    procuracao = (documentos.procuracao(c, f["banco"], final=True, tipo=tipo, processo=processo)
+                  if documentos.tem_processo(tipo) else None)
+    if documentos.pendentes(contrato) or (procuracao and documentos.pendentes(procuracao)):
         a["status"] = "pendente"
         _salvar(token, a)
         return {"erros": ["Ainda há campos [PREENCHER] no documento; confira os dados."]}
-    pdf_c, pdf_p = documentos.render_pdf(contrato), documentos.render_pdf(procuracao)
+    pdf_c = documentos.render_pdf(contrato)
+    pdf_p = documentos.render_pdf(procuracao) if procuracao else None
     documentos.salvar(cid, "contrato-final", pdf_c)
-    documentos.salvar(cid, "procuracao-final", pdf_p)
+    if pdf_p:
+        documentos.salvar(cid, "procuracao-final", pdf_p)
 
     contato = await digisac.get_contato(cid)
     telefone = (contato.get("data") or {}).get("number") or c.get("telefone")
@@ -174,7 +187,7 @@ async def _enviar(token: str, a: dict, cid: str, f: dict) -> dict:
     doc = await zapsign.criar_documento(f"Contrato de honorários - {nome}", pdf_c, sigs, cid)
     docs = [doc["token"]]
     links = [zapsign.link_do_signatario(doc, nome)]
-    if not await zapsign.anexar(doc["token"], f"Procuração - {nome}", pdf_p):
+    if pdf_p and not await zapsign.anexar(doc["token"], f"Procuração - {nome}", pdf_p):
         doc2 = await zapsign.criar_documento(f"Procuração - {nome}", pdf_p, sigs[:1], cid)
         docs.append(doc2["token"])
         links.append(zapsign.link_do_signatario(doc2, nome))
@@ -187,7 +200,8 @@ async def _enviar(token: str, a: dict, cid: str, f: dict) -> dict:
 
     primeiro = nome.split(" ")[0].title()
     if len(links) == 1:
-        texto = (f"Prontinho, {primeiro}! Aqui está o link para assinar o contrato e a procuração pelo celular:\n"
+        texto = (f"Prontinho, {primeiro}! Aqui está o link para assinar "
+                 f"{'o contrato e a procuração' if pdf_p else 'o contrato'} pelo celular:\n"
                  f"{links[0]}\n\nÉ só abrir, conferir os dados e assinar na tela. Qualquer dúvida, me chama aqui.")
     else:
         texto = (f"Prontinho, {primeiro}! Aqui estão os links para assinar pelo celular:\n"
@@ -261,6 +275,7 @@ input,select{width:100%;box-sizing:border-box;font-size:16px;padding:10px;border
 button{width:100%;font-size:17px;padding:14px;border:0;border-radius:10px;margin-top:14px;cursor:pointer}
 .ok{background:#1f7a4d;color:#fff}.nao{background:#fff;color:#9b1c1c;border:1px solid #e5b8b8}
 .erro{background:#fdecec;border:1px solid #f3c0c0;color:#8a1c1c;border-radius:8px;padding:10px;margin:10px 0}
+.dica{font-size:13px;color:#666;margin:6px 0 10px}
 .linha{display:flex;gap:10px}.linha>div{flex:1}"""
 
 
@@ -291,13 +306,20 @@ def pagina_aprovacao(token: str, f: dict | None = None, erros: list[str] | None 
     campos = "".join(f"<label for='{k}'>{html.escape(r)}</label><input id='{k}' name='{k}' value='{e(k)}'>"
                      for k, r in CAMPOS)
     sel = (lambda v: " selected" if f.get("forma_pagamento") == v else "")
+    tipos = "".join(f"<option value='{k}'{' selected' if f.get('tipo_servico') == k else ''}>"
+                    f"{html.escape(v[0].upper() + v[1:])}</option>" for k, v in documentos.SERVICOS.items())
     erro = "".join(f"<div class='erro'>{html.escape(x)}</div>" for x in erros or [])
     sem_zap = "" if zapsign.configurado() else \
         "<div class='erro'>ZapSign ainda não configurado (ZAPSIGN_API_TOKEN no Railway).</div>"
     corpo = f"""<h1>Aprovar contrato</h1>
-<p>Confira os dados. Ao aprovar, o contrato e a procuração (o mesmo texto das minutas que você recebeu, sem o aviso
-de minuta) vão para o ZapSign e a Dani manda o link de assinatura ao cliente no WhatsApp.</p>{sem_zap}{erro}
-<form method='post' action='/aprovar/{html.escape(token)}'><div class='card'>{campos}</div>
+<p>Confira os dados. Ao aprovar, o contrato (e a procuração, se houver processo), com o mesmo texto das minutas que
+você recebeu, sem o aviso de minuta, vão para o ZapSign e a Dani manda o link de assinatura ao cliente.</p>{sem_zap}{erro}
+<form method='post' action='/aprovar/{html.escape(token)}'>
+<div class='card'><label for='tipo_servico'>Tipo de serviço</label><select id='tipo_servico' name='tipo_servico'>
+{tipos}</select><p class='dica'>Procuração só vai junto quando há processo (revisional ou defesa em execução).</p>
+<label for='numero_processo'>Nº do processo (só defesa em execução)</label>
+<input id='numero_processo' name='numero_processo' value='{e('numero_processo')}'></div>
+<div class='card'>{campos}</div>
 <div class='card'><div class='linha'><div><label for='forma_pagamento'>Honorário inicial</label>
 <select id='forma_pagamento' name='forma_pagamento'><option value='parcelado'{sel('parcelado')}>Parcelado</option>
 <option value='avista'{sel('avista')}>À vista</option></select></div>

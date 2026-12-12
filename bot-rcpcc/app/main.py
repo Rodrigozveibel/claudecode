@@ -158,8 +158,9 @@ async def teste_zapsign(secret: str = ""):
 
 
 @app.get("/amostra")
-async def amostra(secret: str = "", doc: str = "proposta"):
-    """PDF de exemplo, com dados fictícios, para conferir o visual (proposta, contrato, procuracao ou analise)."""
+async def amostra(secret: str = "", doc: str = "proposta", tipo: str = "revisional"):
+    """PDF de exemplo, com dados fictícios, para conferir o visual (proposta, contrato, procuracao, laudo ou
+    analise). tipo: revisional | defesa_execucao | extrajudicial."""
     if not secret or secret != settings().webhook_secret:
         raise HTTPException(403)
     from . import documentos
@@ -169,13 +170,17 @@ async def amostra(secret: str = "", doc: str = "proposta"):
          "forma_pagamento": "parcelado", "parcelas": 10}
     lead = {"nome": c["nome_completo"], "banco": "Banco Exemplo S.A.", "valor_divida_atual": 25000,
             "modalidade": "veiculo", "taxa_contrato_am": 3.9, "media_bacen_am": 1.95, "multiplo_da_media": 2.0,
-            "mes_referencia_bacen": "03/2024", "contratante": c}
+            "mes_referencia_bacen": "03/2024", "contratante": c, "tipo_servico": tipo, "valor_financiado": 31990,
+            "parcela": 1027, "n_parcelas": 48, "parcelas_pagas": 20, "numero_contrato": "123456789"}
+    processo = "1000123-45.2026.8.26.0625" if tipo == "defesa_execucao" else None
     analise = {"documentos_analisados": ["contrato de financiamento"], "legivel": True,
                "achados": [{"item": "Seguro prestamista", "valor": 1234.5, "onde": "cláusula 7"},
                            {"item": "Tarifa de cadastro", "valor": 800, "onde": "quadro resumo"}]}
     blocos = {"proposta": lambda: documentos.proposta(lead, 25000),
-              "contrato": lambda: documentos.contrato(c, lead["banco"], 25000, "15/01/2027", final=True),
-              "procuracao": lambda: documentos.procuracao(c, lead["banco"], final=True),
+              "contrato": lambda: documentos.contrato(c, lead["banco"], 25000, "15/01/2027", final=True, tipo=tipo,
+                                                      processo=processo),
+              "procuracao": lambda: documentos.procuracao(c, lead["banco"], final=True, tipo=tipo, processo=processo),
+              "laudo": lambda: documentos.pre_laudo(lead, documentos.calcular_laudo(lead, 1.46, "11/2020"), tipo),
               "analise": lambda: documentos.analise_para_lead(lead, analise)}
     if doc not in blocos:
         raise HTTPException(404, f"doc deve ser um de: {', '.join(blocos)}")
