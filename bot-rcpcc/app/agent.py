@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import anthropic
 
-from . import agenda, assinatura, audio, bacen, clientes, db, digisac, documentos, honorarios, processos, zapsign
+from . import agenda, assinatura, audio, bacen, clientes, db, digisac, documentos, honorarios, processos, validacao, zapsign
 from .config import settings
 from .prompts import system_prompt
 from .score import pontuar
@@ -276,7 +276,7 @@ def _analise_vai_ao_lead(ctx: "Contexto", lead: dict, args: dict) -> bool:
     bancario = db.get_conversa(ctx.contact_id).get("fluxo") == "rcpcc" or lead.get("area") in (None, "bancario")
     divida = _divida(ctx)
     return bool(bancario and divida and not honorarios.abaixo_do_minimo(divida)
-                and not honorarios.acima_do_limite(divida))
+                and (not honorarios.acima_do_limite(divida) or lead.get("honorarios")))
 
 
 async def _registrar_analise(ctx: "Contexto", args: dict) -> str:
@@ -495,7 +495,10 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                 return barrado
             lead = db.get_lead(ctx.contact_id)
             divida = max(args["valor_divida"] or 0, lead.get("valor_divida_atual") or 0)
-            r = honorarios.calcular(divida)
+            r = honorarios.calcular(divida, lead.get("honorarios"))
+            if r.get("validado_pelo_advogado"):
+                r["instrucao"] = ("Valores VALIDADOS pelo advogado para este caso (o limite de valor não se aplica). "
+                                  + r["instrucao"])
             if r.get("configurado"):
                 ctx.status_novo = "oferta"
                 lead = db.get_lead(ctx.contact_id)
@@ -525,7 +528,7 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
             if (barrado := _barrar_minimo(_divida(ctx, args.get("valor_divida")))):
                 return barrado
             divida_lead = max(args.get("valor_divida") or 0, db.get_lead(ctx.contact_id).get("valor_divida_atual") or 0)
-            if honorarios.acima_do_limite(divida_lead):
+            if honorarios.acima_do_limite(divida_lead) and not db.get_lead(ctx.contact_id).get("honorarios"):
                 return json.dumps({"ok": False, "erro": "Dívida acima do limite: este caso não fecha pelo WhatsApp. "
                                    "Diga que um advogado da nossa área bancária vai conduzir e chame "
                                    "transferir_humano (categoria comercial)."})
@@ -647,7 +650,15 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                 return barrado
             ctx.status_novo = "humano"
             titulo = "URGENTE - " if args["urgente"] else ""
-            await _avisar_advogado(ctx, f"{titulo}Transferência para humano", f"{args['motivo']}\n{args['resumo_caso']}")
+            corpo = f"{args['motivo']}\n{args['resumo_caso']}"
+            lead = db.get_lead(ctx.contact_id)
+            if args["categoria"] == "comercial" and honorarios.acima_do_limite(_divida(ctx)) \
+                    and lead.get("_perfil") != "cliente" and not lead.get("honorarios"):
+                # dívida acima do limite: o advogado define os honorários do caso com um toque e a Dani retoma
+                token = validacao.criar(ctx.contact_id, corpo)
+                corpo += (f"\n\n*Validar honorários* (dívida {honorarios._brl(_divida(ctx))}): defina o valor e a "
+                          f"Dani manda a proposta em PDF e segue até o fechamento:\n{validacao.link(token)}")
+            await _avisar_advogado(ctx, f"{titulo}Transferência para humano", corpo)
             await digisac.transferir_ticket(ctx.contact_id, f"{titulo}{args['motivo']}: {args['resumo_caso']}")
             area = "bancario" if args["categoria"] in ("comercial", "urgente") else None
             return json.dumps({"ok": True, "instrucao": _instrucao_quem_continua(ctx, area)}, ensure_ascii=False)

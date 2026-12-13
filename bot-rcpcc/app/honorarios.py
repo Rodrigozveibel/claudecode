@@ -26,9 +26,19 @@ def _brl(v: float) -> str:
     return f"R$ {v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
-def calcular(valor_divida: float) -> dict:
+def valores(validados: dict | None = None) -> tuple[float, int, float]:
+    """(inicial, parcelas máximas, % de êxito): os validados pelo advogado para o caso ou os da configuração."""
     s = settings()
-    if acima_do_limite(valor_divida):
+    v = validados or {}
+    return (float(v.get("fixo") or s.honorarios_fixo), int(v.get("parcelas_max") or s.honorarios_parcelas_max),
+            float(v["exito_pct"] if v.get("exito_pct") is not None else s.honorarios_exito_pct))
+
+
+def calcular(valor_divida: float, validados: dict | None = None) -> dict:
+    """validados: honorários que o advogado definiu para este caso (dívida acima do limite). Com eles, o limite
+    deixa de valer e a Dani pode apresentar e fechar."""
+    s = settings()
+    if acima_do_limite(valor_divida) and not validados:
         return {"transferir_para_advogado": True,
                 "instrucao": f"Dívida acima de {_brl(s.limite_fechamento_whatsapp)}: NÃO apresente valores nem "
                              "marque reunião. Diga que, pelo tamanho e pela importância do caso, ele vai ser "
@@ -37,19 +47,20 @@ def calcular(valor_divida: float) -> dict:
                              f"comercial, motivo 'dívida acima de {_brl(s.limite_fechamento_whatsapp)}') com um "
                              "resumo completo: banco, tipo de contrato, valor, se está em dia, urgências, quem decide "
                              "e o horário preferido."}
-    if not configurado():
+    if not configurado() and not validados:
         return {"configurado": False,
                 "instrucao": "Honorários não configurados. Não cite valores: chame transferir_humano com motivo "
                              "'enviar proposta de honorários'."}
-    n = max(1, s.honorarios_parcelas_max)
+    fixo, n, pct = valores(validados)
+    n = max(1, n)
     exito_parc = (f"também pode ser parcelado em até {s.exito_parcelas_max}x" if s.exito_parcelas_max > 1
                   else "também pode ser parcelado, em condições combinadas quando o resultado vier")
     return {
         "configurado": True,
         "transferir_para_advogado": False,
-        "inicial": {"valor": s.honorarios_fixo, "valor_fmt": _brl(s.honorarios_fixo),
-                    "parcelas_max": n, "valor_parcela_fmt": _brl(s.honorarios_fixo / n)},
-        "exito": {"pct_sobre_economia": s.honorarios_exito_pct, "parcelamento": exito_parc,
+        "validado_pelo_advogado": bool(validados),
+        "inicial": {"valor": fixo, "valor_fmt": _brl(fixo), "parcelas_max": n, "valor_parcela_fmt": _brl(fixo / n)},
+        "exito": {"pct_sobre_economia": pct, "parcelamento": exito_parc,
                   "definicao_economia": "Economia gerada = valor que o banco cobra hoje MENOS o valor que o cliente efetivamente vai pagar ao final, por acordo ou por decisão judicial.",
                   "exemplo_ilustrativo": "Só para entender o cálculo, sem ser previsão: se o banco cobra R$ 50 mil e "
                                          "ao final o valor a pagar fica em R$ 20 mil, a economia é R$ 30 mil e o êxito "

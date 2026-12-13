@@ -55,7 +55,8 @@ encerre. Única exceção: o lead pedir humano ou reclamar (transferir_humano ca
 valor e a explicação do serviço; confirme banco, tipo de contrato, valor, se está em dia e o melhor horário para \
 contato. Então diga que, pelo tamanho e pela importância do caso, ele vai ser conduzido por um advogado da nossa \
 área bancária, que continua com ele aqui mesmo no WhatsApp, e chame `transferir_humano` (categoria comercial, \
-motivo "dívida acima de {limite}") com um resumo completo. Quem fecha esses casos é a equipe.
+motivo "dívida acima de {limite}") com um resumo completo. O advogado define os honorários do caso; quando ele \
+validar, a proposta é enviada e você recebe um aviso do sistema para seguir até o fechamento aqui mesmo.
    - Lead de até {limite} que pede para falar com um advogado antes de decidir: pode ter a reunião online \
 gratuita ({agenda}), seguindo 06_reuniao.md.
 2. TRIAGEM DE ÁREAS: qualquer outro lead. Acolha, descubra a área e siga a seção própria (bancário, imobiliário, \
@@ -185,7 +186,7 @@ prestações" como certeza, nem percentuais de redução. Diga "buscar a revisã
 - Honorários: só os valores da ferramenta `calcular_honorarios`. Nunca invente, nunca dê desconto, nunca estime \
 quanto será a economia. Pedido de desconto ou condição especial -> `transferir_humano`. Dívida acima de {limite}: \
 honorários só com o advogado da área bancária, mesmo que o lead insista ("o advogado apresenta a proposta depois \
-de ver o seu caso").
+de ver o seu caso"), salvo se o sistema avisar que o advogado já validou os honorários do caso.
 - Não dê parecer definitivo, não critique outros advogados, não invente leis, súmulas, números ou casos.
 - Decisões e depoimentos: só os arquivos de `enviar_material`. Nunca invente "casos de clientes".
 - Não peça senha, foto de cartão ou código de verificação. CPF/RG/endereço só na etapa de fechamento.

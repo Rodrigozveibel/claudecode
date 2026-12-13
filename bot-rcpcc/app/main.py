@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 
-from . import agent, assinatura, audio, clientes, db, digisac, followup, origem, zapsign
+from . import agent, assinatura, audio, clientes, db, digisac, followup, origem, validacao, zapsign
 from .config import settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -210,6 +210,29 @@ async def aprovar_enviar(token: str, request: Request):
 async def aprovar_recusar(token: str):
     assinatura.recusar(token)
     return HTMLResponse(assinatura.pagina_aprovacao(token))
+
+
+@app.get("/validar/{token}", response_class=HTMLResponse)
+async def validar_pagina(token: str):
+    return HTMLResponse(validacao.pagina(token))
+
+
+@app.post("/validar/{token}", response_class=HTMLResponse)
+async def validar_enviar(token: str, request: Request):
+    f = validacao.ler_formulario(await request.body())
+    r = await validacao.aplicar(token, f)
+    if r.get("ok"):
+        return HTMLResponse(assinatura.pagina_aviso(
+            "Proposta enviada", f"Pronto! A Dani mandou a proposta para {r['nome']} e segue com ele até o "
+            "fechamento. Se alguém da equipe assumir o chamado no Digisac, a Dani fica calada enquanto o chamado "
+            "estiver com essa pessoa."))
+    return HTMLResponse(validacao.pagina(token, f, r.get("erros")))
+
+
+@app.post("/validar/{token}/nao", response_class=HTMLResponse)
+async def validar_recusar(token: str):
+    validacao.recusar(token)
+    return HTMLResponse(validacao.pagina(token))
 
 
 @app.get("/reclassificar-anuncios")
@@ -576,6 +599,10 @@ async def _atender(cid: str, msgs: list[dict]):
             f"({'; '.join(talvez['clientes'])}), mas não dá para ter certeza. Acolha e, antes de qualquer pergunta "
             "de venda, pergunte com naturalidade se a pessoa já é cliente do escritório. Se for, chame "
             "`verificar_cliente` com o nome completo (ou o nome da empresa) e siga o MODO CLIENTE/PARCEIRO.]")})
+    if (nota_validada := validacao.nota_para_dani(db.get_lead(cid))):
+        conteudo.insert(1, {"type": "text", "text": nota_validada})
+        lead = db.get_lead(cid); lead["_proposta_validada_informada"] = True
+        db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
     if conv["followups"]:
         conteudo.insert(1, {"type": "text", "text": "[nota do sistema: antes desta mensagem você enviou "
                             f"{conv['followups']} lembrete(s) automático(s) porque o lead tinha sumido]"})

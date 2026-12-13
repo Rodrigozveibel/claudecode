@@ -21,7 +21,7 @@ from reportlab.lib.units import cm
 from reportlab.pdfgen import canvas as rl_canvas
 from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from . import bacen
+from . import bacen, honorarios
 from .config import settings
 
 log = logging.getLogger("documentos")
@@ -561,13 +561,14 @@ def _ultimo_vencimento(vencimento: str | None, n: int) -> str:
 
 # ---------------------------------------------------------------- contrato (modelo do escritório)
 def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento: str | None = None,
-             final: bool = False, tipo: str | None = None, processo: str | None = None) -> list[Bloco]:
+             final: bool = False, tipo: str | None = None, processo: str | None = None,
+             hon: dict | None = None) -> list[Bloco]:
     """Contrato de honorários no modelo do escritório. final=True: versão para assinatura (sem o aviso de minuta).
-    tipo: revisional | defesa_execucao | extrajudicial."""
+    tipo: revisional | defesa_execucao | extrajudicial. hon: honorários validados pelo advogado para o caso."""
     s = settings()
     tipo = tipo if tipo in SERVICOS else "revisional"
     judicial = tem_processo(tipo)
-    fixo = s.honorarios_fixo
+    fixo, _, pct = honorarios.valores(hon)
     n = int(c["parcelas"]) if c.get("forma_pagamento") == "parcelado" and (c.get("parcelas") or 0) > 1 else 1
     parcelado = n > 1
     if parcelado:
@@ -582,7 +583,6 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
     valor_ini = f"{brl(fixo)} à vista" if not parcelado else f"{brl(fixo)} em {n}x de {brl(fixo / n)}"
     if vencimento:
         valor_ini += f" ({'1ª parcela' if parcelado else 'vencimento'} em {vencimento})"
-    pct = s.honorarios_exito_pct
 
     if tipo == "defesa_execucao":
         o_que = f"Sua defesa na ação de execução movida por {banco_txt}, com acompanhamento do processo."
@@ -895,7 +895,8 @@ def analise_para_lead(lead: dict, analise: dict) -> list[Bloco] | None:
 def proposta(lead: dict, valor_divida: float | None) -> list[Bloco]:
     """Proposta de honorários em visual law. Valores vêm só da configuração; nada é estimado pela IA."""
     s = settings()
-    fixo, n = s.honorarios_fixo, max(1, s.honorarios_parcelas_max)
+    fixo, n, pct = honorarios.valores(lead.get("honorarios"))
+    n = max(1, n)
     nome = _limpo((lead.get("contratante") or {}).get("nome_completo") or lead.get("nome"))
     banco = _limpo(lead.get("banco")).rstrip(".") or "o banco"
     caso = [[rot, val] for rot, val in (
@@ -927,7 +928,7 @@ def proposta(lead: dict, valor_divida: float | None) -> list[Bloco]:
         Bloco("resumo", "HONORÁRIOS", [
             ["Iniciais", f"**{brl(fixo)}** à vista ou em até **{n}x de {brl(fixo / n)}**"
                          if n > 1 else f"**{brl(fixo)}** à vista"],
-            ["De êxito", f"**{s.honorarios_exito_pct:g}% sobre a economia** que o caso gerar{exito_parc}. "
+            ["De êxito", f"**{pct:g}% sobre a economia** que o caso gerar{exito_parc}. "
                          "Sem economia, não há êxito."],
             ["Custas", "Pedimos a justiça gratuita. Custas só se o pedido for negado."
              if tem_processo(tipo_servico(lead)) else "Sem custas de processo."],
@@ -1142,7 +1143,8 @@ async def gerar_pacote(contact_id: str, lead: dict, fechamento: bool) -> list[tu
     processo = c.get("numero_processo") or lead.get("numero_processo")
     if fechamento:
         divida = c.get("valor_divida") or lead.get("valor_divida_atual")
-        docs = [("contrato", contrato(c, lead.get("banco"), divida, tipo=tipo, processo=processo))]
+        docs = [("contrato", contrato(c, lead.get("banco"), divida, tipo=tipo, processo=processo,
+                                      hon=lead.get("honorarios")))]
         if tem_processo(tipo):  # procuração só quando há processo (revisional ou defesa em execução)
             docs.append(("procuracao", procuracao(c, lead.get("banco"), tipo=tipo, processo=processo)))
         for nome, blocos in docs:

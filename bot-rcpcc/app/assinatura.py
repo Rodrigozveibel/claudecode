@@ -56,11 +56,15 @@ def criar_aprovacao(cid: str) -> str:
     return token
 
 
-def link(token: str) -> str:
+def url_base() -> str:
     s = settings()
     base = s.url_publica or (f"https://{os.environ['RAILWAY_PUBLIC_DOMAIN']}"
                              if os.environ.get("RAILWAY_PUBLIC_DOMAIN") else "")
-    return f"{base.rstrip('/')}/aprovar/{token}"
+    return base.rstrip("/")
+
+
+def link(token: str) -> str:
+    return f"{url_base()}/aprovar/{token}"
 
 
 # ------------------------------------------------------------------ dados do formulário
@@ -84,7 +88,7 @@ def valores_iniciais(cid: str) -> dict:
              valor_divida=(f"{divida:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") if divida else ""),
              forma_pagamento=c.get("forma_pagamento") or "parcelado",
              tipo_servico=documentos.tipo_servico(lead), numero_processo=lead.get("numero_processo") or "",
-             parcelas=str(c.get("parcelas") or s.honorarios_parcelas_max),
+             parcelas=str(c.get("parcelas") or honorarios.valores(lead.get("honorarios"))[1]),
              vencimento=(datetime.now(ZoneInfo(s.fuso)).date() + timedelta(days=s.vencimento_dias)).isoformat())
     return v
 
@@ -98,8 +102,10 @@ def ler_formulario(corpo: bytes) -> dict:
     return f
 
 
-def validar(f: dict) -> list[str]:
+def validar(f: dict, hon: dict | None = None) -> list[str]:
+    """hon: honorários validados pelo advogado para o caso (mudam o máximo de parcelas)."""
     s = settings()
+    max_parc = honorarios.valores(hon)[1]
     erros = [f"Preencha: {rotulo}" for k, rotulo in CAMPOS if not f.get(k)]
     if f.get("cpf") and not honorarios.cpf_valido(f["cpf"]):
         erros.append("CPF inválido")
@@ -114,8 +120,8 @@ def validar(f: dict) -> list[str]:
             n = int(f.get("parcelas") or 0)
         except ValueError:
             n = 0
-        if not 2 <= n <= max(2, s.honorarios_parcelas_max):
-            erros.append(f"Parcelas: de 2 a {s.honorarios_parcelas_max}")
+        if not 2 <= n <= max(2, max_parc):
+            erros.append(f"Parcelas: de 2 a {max_parc}")
     try:
         if date.fromisoformat(f.get("vencimento") or "") < datetime.now(ZoneInfo(s.fuso)).date():
             erros.append("O vencimento não pode ser antes de hoje")
@@ -135,9 +141,9 @@ async def aprovar(token: str, f: dict) -> dict:
         return {"erros": ["Este link já foi usado ou expirou."]}
     if not zapsign.configurado():
         return {"erros": ["ZapSign não configurado: falta ZAPSIGN_API_TOKEN no Railway."]}
-    if erros := validar(f):
-        return {"erros": erros}
     cid = a["cid"]
+    if erros := validar(f, db.get_lead(cid).get("honorarios")):
+        return {"erros": erros}
     a["status"] = "enviando"  # trava contra clique duplo
     _salvar(token, a)
     try:
@@ -163,7 +169,7 @@ async def _enviar(token: str, a: dict, cid: str, f: dict) -> dict:
     db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
 
     contrato = documentos.contrato(c, f["banco"], c["valor_divida"], vencimento=venc, final=True, tipo=tipo,
-                                   processo=processo)
+                                   processo=processo, hon=lead.get("honorarios"))
     # procuração só quando há processo (revisional ou defesa em execução)
     procuracao = (documentos.procuracao(c, f["banco"], final=True, tipo=tipo, processo=processo)
                   if documentos.tem_processo(tipo) else None)
@@ -246,7 +252,7 @@ async def verificar_assinaturas() -> int:
             _salvar(token, a)
             lead = db.get_lead(a["cid"])
             inicial = ((lead.get("proposta") or {}).get("inicial") or {}).get("valor_fmt") \
-                or honorarios._brl(s.honorarios_fixo)
+                or honorarios._brl(honorarios.valores(lead.get("honorarios"))[0])
             await agent._avisar_advogado(ctx, "CONTRATO ASSINADO - emitir a cobrança",
                                          f"{a['nome']}\nHonorário inicial: {inicial} ({a['pagamento']}), "
                                          f"1º vencimento {a['vencimento']}.")
@@ -276,6 +282,8 @@ button{width:100%;font-size:17px;padding:14px;border:0;border-radius:10px;margin
 .ok{background:#1f7a4d;color:#fff}.nao{background:#fff;color:#9b1c1c;border:1px solid #e5b8b8}
 .erro{background:#fdecec;border:1px solid #f3c0c0;color:#8a1c1c;border-radius:8px;padding:10px;margin:10px 0}
 .dica{font-size:13px;color:#666;margin:6px 0 10px}
+.caso{width:100%;border-collapse:collapse;font-size:15px}.caso td{padding:5px 0;border-bottom:1px solid #eef0f2}
+.caso td:first-child{color:#566273;width:38%}
 .linha{display:flex;gap:10px}.linha>div{flex:1}"""
 
 
@@ -300,7 +308,8 @@ def pagina_aprovacao(token: str, f: dict | None = None, erros: list[str] | None 
     if a["status"] == "substituido":
         return pagina_aviso("Link substituído", "Chegou um link mais novo para este cliente no seu WhatsApp. "
                                                 "Use o mais recente.")
-    s = settings()
+    hon = db.get_lead(a["cid"]).get("honorarios")
+    fixo, max_parc, pct = honorarios.valores(hon)
     f = f or valores_iniciais(a["cid"])
     e = (lambda k: html.escape(str(f.get(k) or ""), quote=True))
     campos = "".join(f"<label for='{k}'>{html.escape(r)}</label><input id='{k}' name='{k}' value='{e(k)}'>"
@@ -320,10 +329,12 @@ você recebeu, sem o aviso de minuta, vão para o ZapSign e a Dani manda o link 
 <label for='numero_processo'>Nº do processo (só defesa em execução)</label>
 <input id='numero_processo' name='numero_processo' value='{e('numero_processo')}'></div>
 <div class='card'>{campos}</div>
-<div class='card'><div class='linha'><div><label for='forma_pagamento'>Honorário inicial</label>
+<div class='card'><p class='dica'>Honorário inicial {honorarios._brl(fixo)} e êxito de {pct:g}%
+{'(valores que você validou para este caso)' if hon else '(padrão)'}.</p>
+<div class='linha'><div><label for='forma_pagamento'>Honorário inicial</label>
 <select id='forma_pagamento' name='forma_pagamento'><option value='parcelado'{sel('parcelado')}>Parcelado</option>
 <option value='avista'{sel('avista')}>À vista</option></select></div>
-<div><label for='parcelas'>Parcelas (até {s.honorarios_parcelas_max})</label>
+<div><label for='parcelas'>Parcelas (até {max_parc})</label>
 <input id='parcelas' name='parcelas' inputmode='numeric' value='{e('parcelas')}'></div></div>
 <label for='vencimento'>Vencimento da 1ª parcela</label>
 <input id='vencimento' name='vencimento' type='date' value='{e('vencimento')}'></div>
