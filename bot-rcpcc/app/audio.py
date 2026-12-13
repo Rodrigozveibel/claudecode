@@ -14,23 +14,60 @@ from .config import settings
 log = logging.getLogger("audio")
 
 
-async def transcrever(audio: bytes, mimetype: str) -> str | None:
-    key = settings().groq_api_key
-    if not key:
-        return None
-    ext = {"audio/ogg": "ogg", "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/wav": "wav"}.get(
-        (mimetype or "").split(";")[0], "ogg")
+async def _groq(audio: bytes, mimetype: str) -> httpx.Response:
+    mimetype = (mimetype or "audio/ogg").split(";")[0]
+    ext = {"audio/ogg": "ogg", "audio/opus": "ogg", "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/mp4": "m4a",
+           "audio/aac": "m4a", "audio/x-m4a": "m4a", "audio/wav": "wav", "audio/x-wav": "wav",
+           "audio/webm": "webm", "video/mp4": "mp4"}.get(mimetype, "ogg")
     async with httpx.AsyncClient(timeout=60) as c:
-        r = await c.post(
+        return await c.post(
             "https://api.groq.com/openai/v1/audio/transcriptions",
-            headers={"Authorization": f"Bearer {key}"},
+            headers={"Authorization": f"Bearer {settings().groq_api_key}"},
             data={"model": "whisper-large-v3", "language": "pt", "response_format": "text"},
-            files={"file": (f"audio.{ext}", audio, mimetype or "audio/ogg")},
+            files={"file": (f"audio.{ext}", audio, "audio/ogg" if ext == "ogg" else mimetype)},
         )
+
+
+async def transcrever(audio: bytes, mimetype: str) -> str | None:
+    if not settings().groq_api_key:
+        return None
+    try:
+        r = await _groq(audio, mimetype)
+    except httpx.HTTPError as e:
+        log.error("Transcrição falhou (rede): %s", e)
+        return None
     if r.status_code != 200:
         log.error("Transcrição falhou: %s %s", r.status_code, r.text[:300])
         return None
     return r.text.strip()
+
+
+def _wav_silencio(segundos: float = 1.0, taxa: int = 16000) -> bytes:
+    import io
+    import wave
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(taxa)
+        w.writeframes(b"\x00\x00" * int(taxa * segundos))
+    return buf.getvalue()
+
+
+async def diagnostico(audio_real: tuple[bytes, str] | None = None) -> dict:
+    """Confere a transcrição: chave configurada, chave aceita pela Groq e, se vier, um áudio real."""
+    if not settings().groq_api_key:
+        return {"ok": False, "problema": "Falta a chave GROQ_API_KEY no Railway (Variables). Sem ela a Dani não "
+                                         "ouve áudios."}
+    dados, mime = audio_real or (_wav_silencio(), "audio/wav")
+    try:
+        r = await _groq(dados, mime)
+    except httpx.HTTPError as e:
+        return {"ok": False, "problema": f"Não consegui falar com a Groq: {e}"}
+    if r.status_code == 401:
+        return {"ok": False, "problema": "A Groq recusou a chave (inválida ou apagada). Gere outra em "
+                                         "console.groq.com e troque GROQ_API_KEY no Railway."}
+    if r.status_code != 200:
+        return {"ok": False, "problema": f"A Groq respondeu HTTP {r.status_code}: {r.text[:300]}"}
+    return {"ok": True, "transcricao": r.text.strip()[:500]}
 
 
 async def sintetizar(texto: str) -> bytes | None:

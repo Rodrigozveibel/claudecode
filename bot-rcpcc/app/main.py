@@ -145,6 +145,31 @@ def _resumir_json(x, prof: int = 0):
     return x
 
 
+@app.get("/teste-audio")
+async def teste_audio(secret: str = "", contact_id: str = ""):
+    """Confere se a Dani consegue ouvir áudio. Com contact_id, baixa o último áudio desse contato no Digisac e
+    transcreve (teste completo: Digisac -> download -> Groq)."""
+    if secret != settings().webhook_secret:
+        raise HTTPException(403)
+    r: dict = {"chave_groq_configurada": bool(settings().groq_api_key)}
+    if not contact_id:
+        return {**r, **await audio.diagnostico()}
+    msgs = await digisac.listar_mensagens(contact_id, 20)
+    if isinstance(msgs, dict):
+        return {**r, "ok": False, "problema": f"Digisac não listou as mensagens: {msgs}"}
+    m = next((x for x in msgs if not x.get("isFromMe") and (x.get("type") in ("audio", "ptt", "voice") or
+              (digisac._url_arquivo(x)[1] or "").startswith("audio/"))), None)
+    if not m:
+        return {**r, "ok": False, "problema": "Nenhum áudio do contato nas últimas 20 mensagens.",
+                "tipos_vistos": [x.get("type") for x in msgs]}
+    arq = await digisac.baixar_arquivo(m, tentativas=2)
+    if not arq:
+        return {**r, "ok": False, "problema": "Não consegui baixar o áudio do Digisac.", "tipo": m.get("type"),
+                "mensagem": _resumir_json(m)}
+    r.update(tipo=m.get("type"), mime=arq[1], tamanho_bytes=len(arq[0]))
+    return {**r, **await audio.diagnostico(arq)}
+
+
 @app.get("/teste-zapsign")
 async def teste_zapsign(secret: str = ""):
     """Confere o token do ZapSign e os dados do escritório que entram no contrato (sem mostrar valores)."""
