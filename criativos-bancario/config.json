@@ -1,18 +1,21 @@
 {
-  "marca": "RZ Advocacia",
-  "monograma": "RZ",
+  "marca": "R Zveibel Advogados",
   "area": "Direito Bancário",
   "oab": "OAB/UF 000.000",
   "perfil": "",
+  "logos": {
+    "horizontal": "../marca/rz-horizontal.svg",
+    "horizontalBranco": "../marca/rz-horizontal-branco.svg",
+    "monogramaBranco": "../marca/rz-monograma-branco.svg",
+    "monograma": "../marca/rz-monograma.svg"
+  },
   "cores": {
-    "tinta": "#0D1726",
-    "tinta2": "#16253C",
-    "papel": "#F3EFE6",
-    "papel2": "#E6DFCF",
-    "destaque": "#E2A43C",
-    "sim": "#2F8F63",
-    "nao": "#C9483A",
-    "mutedEscuro": "#9AA8BA",
-    "mutedClaro": "#566070"
+    "vermelho": "#BF1A2C",
+    "vermelhoEscuro": "#9E1424",
+    "branco": "#FFFFFF",
+    "fundoSuave": "#F7F2F2",
+    "texto": "#1A3E51",
+    "textoSuave": "#55687A",
+    "rosaClaro": "#FFD6DB"
   }
 }

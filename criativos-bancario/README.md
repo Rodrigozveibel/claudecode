@@ -105,7 +105,7 @@ Quem responde **1** na DM automática vai para o WhatsApp. Faça 3 perguntas e c
 - [x] Captação passiva: o contato só acontece quando a pessoa pede (comentário ou DM). Não abordar quem votou em enquete.
 - [x] Aviso "Conteúdo informativo. Cada caso exige análise individual." em todo CTA e legenda.
 - [ ] **Pendente:** número de inscrição na OAB (config.json).
-- Visual sóbrio: sem ostentação nem imagens de dinheiro.
+- Visual sóbrio, na identidade do escritório (logo R Zveibel, branco e vermelho): sem ostentação nem imagens de dinheiro.
 
 ---
 
@@ -130,5 +130,6 @@ npm i playwright && npx playwright install chromium   # só se rodar fora deste 
 node render.mjs                                 # gera tudo em out/ e avisa se algum texto transbordar
 ```
 
-- `config.json`: marca, monograma, OAB, @ do perfil (aparece no rodapé se preenchido) e cores.
+- `config.json`: nome do escritório, OAB, @ do perfil (aparece no rodapé se preenchido), caminhos dos logos e cores.
+- Identidade visual: logo e cores vêm de `../marca/` (ver `marca/MARCA.md`). Padrão branco e vermelho em tudo.
 - `content.mjs`: todos os textos. `*palavra*` sai na cor de destaque, `**palavra**` em negrito.
