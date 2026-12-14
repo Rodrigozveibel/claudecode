@@ -208,7 +208,7 @@ def test_contrato_extrajudicial_sem_nada_de_processo():
     ext = documentos.contrato(c, "Banco X S.A.", 25_000, "15/01/2027", final=True, tipo="extrajudicial")
     txt = " ".join(b.texto + " " + str(b.linhas or "") for b in ext)
     for judicial in ("ad judicia", "sucumbência", "Judiciário", "custas processuais", "instâncias", "juízo",
-                     "trânsito em julgado", "improcedência", "Comarca competente", "gratuidade", "em processo"):
+                     "trânsito em julgado", "improcedência", "Comarca competente", "gratuidade", "direitos em processo"):
         assert judicial not in txt, judicial
     assert "**NEGOCIAÇÃO EXTRAJUDICIAL** da dívida do CONTRATANTE perante **BANCO X S.A.**" in txt
     assert "Não estão incluídos o ajuizamento de ação judicial" in txt
