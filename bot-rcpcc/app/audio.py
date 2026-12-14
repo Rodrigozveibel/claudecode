@@ -35,6 +35,15 @@ async def _groq(audio: bytes, mimetype: str) -> httpx.Response:
         )
 
 
+# frases que o Whisper "inventa" em áudio mudo ou só com ruído (vêm de legendas de vídeo usadas no treino)
+_FANTASMAS = re.compile(r"legenda|amara\.org|obrigad[oa] por assistir|inscreva-se|se inscreva|"
+                        r"tchau,? tchau|^\W*(m+|h+m+)\W*$", re.IGNORECASE)
+
+
+def _fantasma(texto: str) -> bool:
+    return len(texto) < 80 and bool(_FANTASMAS.search(texto))
+
+
 async def transcrever(audio: bytes, mimetype: str) -> str | None:
     if not settings().groq_api_key:
         return None
@@ -46,7 +55,11 @@ async def transcrever(audio: bytes, mimetype: str) -> str | None:
     if r.status_code != 200:
         log.error("Transcrição falhou: %s %s", r.status_code, _sem_segredo(r.text))
         return None
-    return r.text.strip()
+    texto = r.text.strip()
+    if _fantasma(texto):
+        log.info("Transcrição descartada (frase fantasma do Whisper): %s", texto)
+        return None
+    return texto
 
 
 def _wav_silencio(segundos: float = 1.0, taxa: int = 16000) -> bytes:

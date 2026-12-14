@@ -80,3 +80,12 @@ def test_exemplo_colado_inteiro_vira_so_a_chave_e_erro_nao_mostra_chave(monkeypa
     monkeypatch.setattr(audio, "_groq", quebra)
     r = asyncio.run(audio.diagnostico())
     assert r["ok"] is False and "ABC123def" not in r["problema"] and "***" in r["problema"]
+
+
+def test_frase_fantasma_do_whisper_vira_audio_nao_entendido(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path, GROQ_API_KEY="gsk_teste")
+    for fantasma in ("Legenda Adriana Zanotto", "Legendas pela comunidade Amara.org", "Obrigado por assistir!"):
+        _groq(monkeypatch, 200, fantasma)
+        assert asyncio.run(audio.transcrever(b"x", "audio/ogg")) is None, fantasma
+    _groq(monkeypatch, 200, "Oi, quero saber da revisão do meu financiamento, obrigado")
+    assert "financiamento" in asyncio.run(audio.transcrever(b"x", "audio/ogg"))
