@@ -156,8 +156,14 @@ async def teste_audio(secret: str = "", contact_id: str = ""):
     r: dict = {"chave_groq_configurada": bool(settings().groq_api_key)}
     if not r["chave_groq_configurada"]:
         # só NOMES (nunca valores) de variáveis que parecem a chave da Groq com nome errado
-        r["variaveis_parecidas"] = sorted(k for k, v in os.environ.items()
-                                          if "GROQ" in k.upper() or (v or "").strip().startswith("gsk_"))
+        def _tipo(v: str) -> str:
+            v = (v or "").strip()
+            return ("chave da Groq (gsk_)" if v.startswith("gsk_") else
+                    "chave do Grok/xAI (xai-): serviço errado, não transcreve áudio" if v.startswith("xai-") else
+                    "vazia" if not v else "formato desconhecido")
+        r["variaveis_parecidas"] = {k: _tipo(v) for k, v in sorted(os.environ.items())
+                                    if any(x in k.upper() for x in ("GROQ", "GROK", "XAI"))
+                                    or (v or "").strip().startswith(("gsk_", "xai-"))}
     if not contact_id:
         return {**r, **await audio.diagnostico()}
     msgs = await digisac.listar_mensagens(contact_id, 20)

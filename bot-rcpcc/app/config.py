@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -29,7 +30,8 @@ class Settings(BaseSettings):
     # Departamento do Digisac que recebe os assuntos não bancários
     digisac_departamento_atendimento_id: str = ""
 
-    groq_api_key: str = ""
+    # aceita também GROK_API_KEY (erro comum de digitação: Groq com Q é o serviço de transcrição)
+    groq_api_key: str = Field("", validation_alias=AliasChoices("groq_api_key", "grok_api_key"))
     elevenlabs_api_key: str = ""
     elevenlabs_voice_id: str = ""
 

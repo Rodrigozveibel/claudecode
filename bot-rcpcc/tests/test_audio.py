@@ -55,3 +55,15 @@ def test_endpoint_baixa_o_ultimo_audio_do_contato(monkeypatch, tmp_path):
     assert r["ok"] and r["mime"] == "audio/ogg" and "revisar" in r["transcricao"]
     assert enviados == [("audio/ogg", b"OggS")]
     assert TestClient(main.app).get("/teste-audio?secret=errado").status_code == 403
+
+
+def test_aceita_o_nome_grok_e_identifica_o_tipo_da_chave(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path, GROK_API_KEY="xai-abc")
+    from app import main
+    assert config.settings().groq_api_key == "xai-abc"
+    monkeypatch.delenv("GROK_API_KEY"); config.settings.cache_clear()
+    monkeypatch.setenv("GROK_API_KEY", "")
+    monkeypatch.setenv("OUTRA", "xai-123")
+    r = TestClient(main.app).get("/teste-audio?secret=x").json()
+    assert r["variaveis_parecidas"] == {"GROK_API_KEY": "vazia", "OUTRA": "chave do Grok/xAI (xai-): serviço errado, não transcreve áudio"}
+    assert "xai-123" not in str(r)
