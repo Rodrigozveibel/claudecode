@@ -194,6 +194,12 @@ async def limpar_fila(secret: str = "", dias: float = 2, executar: bool = False)
     r = {"paradas_ha_mais_de_dias": dias, "total": len(paradas),
          "por_status": dict(Counter(c["status"] for c in paradas)),
          "por_fluxo": dict(Counter(c["fluxo"] or "?" for c in paradas))}
+    esperando = db.transferidas_sem_resposta(time.time() - dias * 86400)
+    r["com_a_equipe_sem_resposta"] = {
+        "total": len(esperando),
+        "contatos": [{"contact_id": c["contact_id"], "nome": db.get_lead(c["contact_id"]).get("nome"),
+                      "parado_ha_dias": round((time.time() - c["ultimo_contato"]) / 86400, 1)} for c in esperando],
+        "obs": "a Dani passou para a equipe e ninguém respondeu; a limpeza NÃO mexe nessas"}
     if not executar:
         return {**r, "executado": False, "como_executar": "repita com &executar=true"}
     resultado = Counter()

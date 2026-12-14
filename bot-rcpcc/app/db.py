@@ -121,6 +121,16 @@ def conversas_paradas(status: tuple[str, ...], antes_de: float) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def transferidas_sem_resposta(antes_de: float) -> list[dict]:
+    """A Dani passou para a equipe (status humano) e ninguém da equipe escreveu depois (quando a equipe escreve, o
+    webhook marca followups no máximo; na transferência da Dani fica 0)."""
+    with _lock:
+        rows = conn().execute(
+            "SELECT contact_id, ultimo_contato FROM conversas WHERE status='humano' AND followups=0 "
+            "AND ultimo_contato > 0 AND ultimo_contato < ?", (antes_de,)).fetchall()
+    return [dict(r) for r in rows]
+
+
 def conversas_em_silencio(status: tuple[str, ...], max_followups: int) -> list[dict]:
     """Leads RCPCC cuja última mensagem foi da Dani, sem humano no ticket e com follow-up pendente."""
     agora = time.time()
