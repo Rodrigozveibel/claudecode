@@ -12,6 +12,7 @@ out/posts/post-0X-*.png                          1080x1350
 out/stories/story-0X-*.png                       1080x1920
 out/prancha-carrosseis.png                       visão geral para revisão
 LEGENDAS-E-DMS.md                                legendas, DMs automáticas, enquetes, Reels
+VIDEOS.md                                        Reels animados, capas e kit para vídeos gravados
 ```
 
 > ⚠️ **Antes de publicar:** troque `OAB/UF 000.000` em `config.json` pelo número real e rode `node render.mjs`. O Código de Ética (art. 44) exige nome e inscrição na OAB na publicidade.

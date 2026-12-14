@@ -1,2 +1,4 @@
 node_modules/
 .render-tmp.html
+.render-video-tmp/
+out/video/revisao/
