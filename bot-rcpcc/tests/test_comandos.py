@@ -133,7 +133,8 @@ def test_ordem_completa_pelo_whatsapp(monkeypatch, tmp_path):
     ordem = [{"type": "text", "text": "Dani, manda contrato pro João, 12 98888-7777, Pan, 15 mil"}]
     assert asyncio.run(comandos.processar("adv", ordem)) == "Pronto! Pedi ao João os dados que faltam."
     assert log["contato"] == [("adv", "Pronto! Pedi ao João os dados que faltam.")]
-    assert corpos[0]["tools"][0]["name"] == "preparar_contrato" and "Dr. Rodrigo" in corpos[0]["system"]
+    assert {x["name"] for x in corpos[0]["tools"]} == {"buscar_cliente", "ler_conversa", "preparar_contrato"}
+    assert "Dr. Rodrigo" in corpos[0]["system"] and "NUNCA peça o telefone" in corpos[0]["system"]
     assert corpos[1]["messages"][2]["content"][0]["type"] == "tool_result"
     # dentro da sessão, a próxima mensagem continua a conversa mesmo sem "Dani"
     assert asyncio.run(comandos.processar("adv", [{"type": "text", "text": "valeu"}])) == "Combinado."
@@ -152,3 +153,146 @@ def test_historico_guardado_comeca_e_termina_certo():
     assert g[0]["content"] == [{"type": "text", "text": "Dani"}] and len(g) == 4
     assert comandos._guardar([u, tu, tr, a], maximo=2) == []   # cortaria no meio: recomeça a sessão
     assert comandos._guardar([u, tu, tr]) == []                # terminou sem resposta: recomeça
+
+
+# ------------------------------------------------------------------ cliente achado no Digisac pelo nome
+CONTATO_EX = {"id": "cliE", "name": "igreja exemplo central", "data": {"number": "5585900001234"}, "serviceId": "svc1",
+             "lastMessageAt": "2026-12-14T21:35:29.537Z", "isGroup": False}
+
+
+def _lead_exemplo():
+    db.get_conversa("cliE")
+    db.salvar_lead("cliE", {"nome": "Gervásio Exemplo Fictício", "banco": "Banco Exemplo",
+                            "valor_divida_atual": 25000, "observacoes": "Caso fictício de teste."}, 60, "quente")
+    db.salvar_conversa("cliE", status="humano", pausado_ate=9e12)
+
+
+def _digisac_fake(monkeypatch, contatos):
+    async def get_contato(cid): return next((c for c in contatos if c["id"] == cid), {})
+    async def buscar(termo, n=30, passos=None):
+        return [c for c in contatos if any(p in digisac._rotulo(c["name"]) for p in digisac._rotulo(termo).split())]
+    monkeypatch.setattr(digisac, "get_contato", get_contato)
+    monkeypatch.setattr(digisac, "buscar_contatos", buscar)
+
+
+def test_busca_acha_pelo_nome_do_lead_ou_do_contato(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    _lead_exemplo()
+    outro = {"id": "cliX", "name": "Gervásia Teste", "data": {"number": "5512999990000"}, "serviceId": "svc1",
+             "lastMessageAt": "2026-12-01T10:00:00Z"}
+    _digisac_fake(monkeypatch, [CONTATO_EX, outro, {"id": "grp", "name": "Gervásio grupo", "isGroup": True}])
+    r = asyncio.run(comandos._buscar({"nome": "Gervásio"}))
+    assert r["ok"] and r["resultados"][0]["contact_id"] == "cliE"  # nome do lead bate; o contato é "ministério"
+    f = r["resultados"][0]
+    assert f["banco"] == "Banco Exemplo" and f["divida"] == 25000 and f["telefone"] == "(85) 90000-1234"
+    assert f["nome_no_digisac"] == "igreja exemplo central" and f["ultima_mensagem"].startswith("14/12/2026")
+    assert "grp" not in {x["contact_id"] for x in r["resultados"]}
+    assert asyncio.run(comandos._buscar({"nome": "Igreja Exemplo"}))["resultados"][0]["contact_id"] == "cliE"
+    assert asyncio.run(comandos._buscar({"nome": "Zé Ninguém"}))["resultados"] == []
+    assert not asyncio.run(comandos._buscar({"nome": "da"}))["ok"]
+
+
+def test_contrato_na_mesma_conversa_e_dani_responde_mesmo_com_chamado_do_advogado(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    monkeypatch.setenv("DIGISAC_SERVICE_ID", "svc1"); config.settings.cache_clear()
+    from app import main
+    log = _mocks(monkeypatch)
+    _lead_exemplo()
+    _digisac_fake(monkeypatch, [CONTATO_EX])
+    assert not main._coleta_pedida_pelo_advogado("cliE")  # antes da ordem, chamado com o advogado = Dani calada
+    r = asyncio.run(comandos._preparar({"contact_id": "cliE", "nome": "Gervásio Exemplo Fictício"}))
+    assert r["ok"] and log["numero"] == [] and log["contato"][0][0] == "cliE"  # escreveu na mesma conversa
+    assert "Dr. Rodrigo me pediu" in log["contato"][0][1]
+    lead, conv = db.get_lead("cliE"), db.get_conversa("cliE")
+    assert lead["banco"] == "Banco Exemplo" and lead["proposta"]["inicial"]["valor_fmt"] == "R$ 2.470,00"  # da busca
+    assert conv["status"] == "coleta_dados" and conv["pausado_ate"] == 0 and conv["service_id"] == "svc1"
+    assert main._coleta_pedida_pelo_advogado("cliE")
+    assert not main._coleta_pedida_pelo_advogado("desconhecido") and db.status_conversa("desconhecido") is None
+
+    # corrigir os honorários sem escrever ao cliente: "1.970 em até 10x e 20%"
+    r = asyncio.run(comandos._preparar({"contact_id": "cliE", "nome": "Gervásio Exemplo Fictício",
+                                        "honorario_inicial": 1970, "honorario_parcelas": 10, "exito_pct": 20,
+                                        "so_corrigir": True}))
+    assert r["ok"] and len(log["contato"]) == 1 and log["numero"] == []
+    lead = db.get_lead("cliE")
+    assert lead["honorarios"]["entrada_pct"] == 0 and lead["honorarios"]["parcelas"] == 10
+    assert lead["proposta"]["inicial"]["texto"] == "R$ 1.970,00 à vista ou em até 10x de R$ 197,00"
+    assert lead["proposta"]["exito"]["pct_sobre_economia"] == 20
+    assert lead["_nota_advogado"]["abertura"] and db.get_conversa("cliE")["status"] == "coleta_dados"
+    # corrigir só um dado mantém os honorários combinados
+    asyncio.run(comandos._preparar({"contact_id": "cliE", "nome": "Gervásio Exemplo Fictício",
+                                    "email": "f@exemplo.com", "so_corrigir": True}))
+    lead = db.get_lead("cliE")
+    assert lead["contratante"]["email"] == "f@exemplo.com" and lead["honorarios"]["parcelas"] == 10
+    assert lead["proposta"]["inicial"]["texto"] == "R$ 1.970,00 à vista ou em até 10x de R$ 197,00"
+    assert not asyncio.run(comandos._preparar({"nome": "Fulano", "so_corrigir": True}))["ok"]
+
+
+def test_contato_de_outro_numero_do_digisac_recebe_pelo_whatsapp_do_escritorio(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    monkeypatch.setenv("DIGISAC_SERVICE_ID", "svc1"); config.settings.cache_clear()
+    log = _mocks(monkeypatch)
+    _digisac_fake(monkeypatch, [CONTATO_EX | {"id": "cliP", "serviceId": "particular"}])
+    r = asyncio.run(comandos._preparar({"contact_id": "cliP", "nome": "Gervásio Exemplo"}))
+    assert r["ok"] and log["contato"] == [] and log["numero"][0][0] == "5585900001234"
+    assert db.get_conversa("cli1")["status"] == "coleta_dados"  # o contato no número do escritório
+
+
+def test_entrada_padrao_so_no_parcelamento_padrao(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    assert comandos._honorarios({}, 15000) is None
+    h = comandos._honorarios({"honorario_inicial": 3000}, 15000)
+    assert h["entrada_pct"] == 30 and h["parcelas"] == 5 and h["exito_pct"] == 30
+    assert comandos._honorarios({"honorario_parcelas": 10}, 15000) | {"validado_em": 0} == \
+        {"fixo": 1970.0, "entrada_pct": 0, "parcelas": 10, "exito_pct": 30, "validado_em": 0}
+    assert comandos._honorarios({"honorario_parcelas": 10, "entrada_pct": 20}, 25000)["entrada_pct"] == 20
+
+
+def test_ler_conversa_traz_texto_e_fotos_do_cliente(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    db.kv_set("dani_user_id", "dani")
+    msgs = [{"id": "3", "type": "image", "isFromMe": False, "timestamp": "2026-12-14T20:59:00Z", "text": "meu RG"},
+            {"id": "2", "type": "chat", "isFromMe": True, "userId": "adv", "timestamp": "2026-12-14T20:58:19Z",
+             "text": "confirma o telefone"},
+            {"id": "1", "type": "chat", "isFromMe": False, "timestamp": "2026-12-14T20:54:08Z", "text": "OK"}]
+    async def listar(cid, n=10): return msgs
+    async def baixar(m, tentativas=6): return (b"\x89PNG\r\n\x1a\n" + b"0" * 20, "image/png")
+    monkeypatch.setattr(digisac, "listar_mensagens", listar)
+    monkeypatch.setattr(digisac, "baixar_arquivo", baixar)
+    blocos = asyncio.run(comandos._ler_conversa({"contact_id": "cliE"}))
+    linhas = blocos[0]["text"].splitlines()
+    assert linhas[1] == "14/12/2026 17:54 cliente: OK" and linhas[2].endswith("escritório: confirma o telefone")
+    assert linhas[3].endswith("cliente: [foto] meu RG")
+    assert [b["type"] for b in blocos] == ["text", "text", "image"]
+    # na sessão guardada, a foto sai de dentro do resultado da ferramenta
+    hist = [{"role": "user", "content": [{"type": "text", "text": "Dani"}]},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "1", "name": "ler_conversa", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "1", "content": blocos}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}]
+    guardado = comandos._guardar(hist)
+    assert [b["type"] for b in guardado[2]["content"][0]["content"]] == ["text", "text"]
+
+
+def test_busca_no_digisac_descobre_o_filtro_que_funciona(monkeypatch):
+    import httpx
+    pedidos = []
+
+    def handler(req):
+        q = dict(req.url.params)
+        pedidos.append(q)
+        if "where[$or][0][name][$iLike]" in q:
+            return httpx.Response(400, json={"erro": "operador"})
+        if "where[name][$iLike]" in q:
+            alvo = q["where[name][$iLike]"].strip("%")
+            todos = [{"id": "a", "name": "Igreja Exemplo"}, {"id": "b", "name": "Maria"}]
+            return httpx.Response(200, json={"data": [c for c in todos if alvo in digisac._rotulo(c["name"])]})
+        return httpx.Response(200, json={"data": [{"id": "z", "name": "qualquer"}]})  # filtro ignorado
+
+    monkeypatch.setattr(digisac, "_client", lambda: httpx.AsyncClient(base_url="https://d.exemplo",
+                                                                     transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(digisac, "_FILTRO_OK", [])
+    passos = []
+    achados = asyncio.run(digisac.buscar_contatos("exemplo", passos=passos))
+    assert [c["id"] for c in achados] == ["a"] and digisac._FILTRO_OK == ["name"]
+    assert asyncio.run(digisac.buscar_contatos("ninguem")) == []
+    assert digisac.numero_do_contato({"idFromService": "5585900001234@c.us"}) == "5585900001234"

@@ -4,8 +4,11 @@ O advogado escreve do número configurado em ADVOGADO_WHATSAPP para o número do
     "Dani, manda o contrato para o João Silva, 12 98888-7777, revisional contra o Pan, dívida de 28 mil."
 Pode ser por texto, áudio (com a transcrição ligada) ou com fotos/PDF dos documentos do cliente.
 
+O advogado não precisa passar o telefone: a Dani acha o cliente no Digisac pelo nome (`buscar_cliente`), lê a
+conversa dele (`ler_conversa`, inclusive fotos de documentos) e escreve na mesma conversa.
+
 Fluxo do contrato de um cliente que o advogado fechou por fora (no particular):
-1. A Dani entende a ordem e chama `preparar_contrato`.
+1. A Dani entende a ordem, acha o cliente e chama `preparar_contrato`.
 2. Ela escreve ao cliente pelo WhatsApp do escritório. Se faltarem dados do contratante, ela mesma pede ao cliente e,
    com os dados, segue o fechamento normal (minutas e link de aprovação para o advogado). Com os dados completos (ou se
    o advogado disser que preenche), o link de aprovação vai direto para o advogado.
@@ -17,8 +20,11 @@ from __future__ import annotations
 import json
 import logging
 import re
+import base64
 import time
 import unicodedata
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from . import assinatura, db, digisac, documentos, honorarios, zapsign
 from .validacao import _padrao_txt
@@ -59,18 +65,169 @@ def _divida_txt(v) -> str:
     return honorarios._brl(float(v)) if v else "não informada"
 
 
-# ------------------------------------------------------------------ ferramenta
+def _fmt_tel(d: str) -> str:
+    d = re.sub(r"\D", "", d or "")
+    if d.startswith("55") and len(d) in (12, 13):
+        d = d[2:]
+    return f"({d[:2]}) {d[2:-4]}-{d[-4:]}" if len(d) in (10, 11) else d
+
+
+def _quando(iso: str | None) -> str:
+    try:
+        return datetime.fromisoformat(str(iso).replace("Z", "+00:00")).astimezone(
+            ZoneInfo(settings().fuso)).strftime("%d/%m/%Y %H:%M")
+    except (TypeError, ValueError):
+        return ""
+
+
+_VAZIAS = {"dos", "das", "cliente", "senhor", "senhora", "dona", "seu", "contrato", "para", "com"}
+
+
+def _palavras(termo: str) -> list[str]:
+    return [p for p in _txt(termo).split() if len(p) >= 3 and p not in _VAZIAS]
+
+
+def _pontos(palavras: list[str], nomes: str, resto: str = "") -> int:
+    """3 por palavra no nome (início de palavra), 1 por palavra só no resumo do caso."""
+    nomes, resto = _txt(nomes), _txt(resto)
+    return sum(3 if re.search(rf"\b{re.escape(p)}", nomes) else 1 if re.search(rf"\b{re.escape(p)}", resto) else 0
+               for p in palavras)
+
+
+def _nomes_do_lead(d: dict) -> str:
+    return f"{d.get('nome') or ''} {(d.get('contratante') or {}).get('nome_completo') or ''}"
+
+
+def _resto_do_lead(d: dict) -> str:
+    return " ".join(str(d.get(k) or "") for k in ("observacoes", "resumo", "historia"))
+
+
+async def _buscar(a: dict) -> dict:
+    """Procura o cliente pelo nome nos atendimentos da Dani e nos contatos do Digisac."""
+    termo = (a.get("nome") or "").strip()
+    palavras = _palavras(termo)
+    if not palavras:
+        return {"ok": False, "erro": "Diga um nome (ou parte do nome) do cliente para eu procurar."}
+    advogado = db.kv_get("contato_advogado")
+    leads = {r["contact_id"]: r for r in db.listar_leads()}
+    locais = {cid: _pontos(palavras, _nomes_do_lead(r["dados"]), _resto_do_lead(r["dados"]))
+              for cid, r in leads.items()}
+    locais = dict(sorted(((c, p) for c, p in locais.items() if p), key=lambda x: -x[1])[:8])
+    passos: list[str] = []
+    try:
+        do_digisac = {c["id"]: c for c in await digisac.buscar_contatos(termo, passos=passos)}
+    except Exception as e:
+        log.exception("Busca de contato no Digisac falhou")
+        passos.append(f"erro {type(e).__name__}")
+        do_digisac = {}
+    candidatos = []
+    for cid in {*locais, *do_digisac} - {advogado, None}:
+        contato = do_digisac.get(cid)
+        if contato is None:
+            try:
+                contato = await digisac.get_contato(cid)
+            except Exception:
+                contato = {}
+        if contato.get("isGroup"):
+            continue
+        d = (leads.get(cid) or {}).get("dados") or {}
+        nome_digisac = digisac._nome_do_contato(contato)
+        pts = _pontos(palavras, f"{nome_digisac} {_nomes_do_lead(d)}", _resto_do_lead(d))
+        if not pts:
+            continue
+        c = d.get("contratante") or {}
+        candidatos.append({"pontos": pts, "ultima": contato.get("lastMessageAt") or "", "dados": {
+            "contact_id": cid, "nome_no_digisac": nome_digisac or None,
+            "telefone": _fmt_tel(digisac.numero_do_contato(contato)) or None,
+            "ultima_mensagem": _quando(contato.get("lastMessageAt")) or None,
+            "atendido_pela_dani": (leads.get(cid) or {}).get("status"),
+            "nome_informado": d.get("nome"), "banco": d.get("banco"),
+            "divida": d.get("valor_divida_atual"), "tipo_servico": d.get("tipo_servico"),
+            "resumo_do_caso": (str(d.get("observacoes") or "")[:600] or None),
+            "dados_ja_conhecidos": {r: c[k] for k, r in CAMPOS_CONTRATANTE.items() if c.get(k)} or None}})
+    candidatos.sort(key=lambda x: (x["pontos"], x["ultima"]), reverse=True)
+    top = [{k: v for k, v in x["dados"].items() if v not in (None, "", {})} for x in candidatos[:5]]
+    log.info("Busca de cliente '%s': %s resultado(s) (%s)", termo, len(candidatos), "; ".join(passos)[:300])
+    if not top:
+        return {"ok": True, "resultados": [], "instrucao": "Não achei ninguém com esse nome. Peça outra parte do "
+                                                              "nome (ou o nome do contato no Digisac) ou o WhatsApp."}
+    return {"ok": True, "resultados": top, "instrucao": (
+        "Resultados do mais provável para o menos provável. Se o primeiro claramente é o cliente (nome bate e é o "
+        "mais recente), siga com ele. Se houver dúvida real entre dois ou mais, pergunte ao advogado qual, mostrando "
+        "nome no Digisac, telefone e última mensagem.")}
+
+
+_MARCAS = {"image": "[foto]", "document": "[documento]", "ptt": "[áudio]", "audio": "[áudio]", "video": "[vídeo]",
+           "sticker": "[figurinha]"}
+IMAGEM = {"image/jpeg", "image/png", "image/webp", "image/gif"}
+
+
+async def _ler_conversa(a: dict) -> list[dict] | dict:
+    """Últimas mensagens da conversa do cliente (texto) e as últimas fotos/PDFs que ele mandou."""
+    cid = (a.get("contact_id") or "").strip()
+    if not cid or cid == db.kv_get("contato_advogado"):
+        return {"ok": False, "erro": "Informe o contact_id que veio do buscar_cliente."}
+    msgs = await digisac.listar_mensagens(cid, 40)
+    if isinstance(msgs, dict):
+        return {"ok": False, "erro": f"Não consegui ler a conversa ({msgs.get('erro')})."}
+    dani = db.kv_get("dani_user_id")
+    linhas, anexos = [], []
+    for m in reversed(msgs):
+        tipo = m.get("type")
+        if tipo == "ticket":
+            continue
+        quem = "cliente" if not m.get("isFromMe") else ("Dani" if dani and m.get("userId") == dani else "escritório")
+        linhas.append(f"{_quando(m.get('timestamp') or m.get('createdAt'))} {quem}: "
+                      f"{_MARCAS.get(tipo, '')} {(m.get('text') or '').strip()}".replace("  ", " ").strip())
+        if tipo in ("image", "document") and not m.get("isFromMe"):
+            anexos.append(m)
+    blocos: list[dict] = [{"type": "text", "text": "Conversa (da mais antiga para a mais nova):\n" + "\n".join(linhas)}]
+    for m in anexos[-3:]:
+        try:
+            arq = await digisac.baixar_arquivo(m, tentativas=1)
+        except Exception:
+            arq = None
+        if not arq:
+            continue
+        dados, mime = arq
+        b64 = base64.b64encode(dados).decode()
+        if mime in IMAGEM and len(dados) < 4_500_000:
+            blocos.append({"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64}})
+        elif mime == "application/pdf" and len(dados) < 8_000_000:
+            blocos.append({"type": "document", "source": {"type": "base64", "media_type": mime, "data": b64}})
+    if len(blocos) > 1:
+        blocos.insert(1, {"type": "text", "text": f"Abaixo, {len(blocos) - 1} foto(s)/PDF(s) que o cliente mandou: "
+                                                  "aproveite os dados (nome, CPF, RG, endereço)."})
+    return blocos
+
+
+# ------------------------------------------------------------------ ferramentas
 def _n(t: str, d: str, **x) -> dict:
     return {"type": [t, "null"], "description": d, **x}
 
 
 TOOLS = [{
+    "name": "buscar_cliente",
+    "description": "Acha o cliente no Digisac pelo nome (ou parte do nome, ou o nome do contato no Digisac) e traz "
+                   "o que a Dani já sabe dele (banco, dívida, resumo do caso, dados). Use SEMPRE que o advogado "
+                   "citar o cliente pelo nome, antes de pedir telefone.",
+    "input_schema": {"type": "object", "additionalProperties": False, "required": ["nome"], "properties": {
+        "nome": {"type": "string", "description": "Nome ou parte do nome, como o advogado falou"}}},
+}, {
+    "name": "ler_conversa",
+    "description": "Lê as últimas mensagens da conversa do cliente no Digisac (e as últimas fotos/PDFs que ele "
+                   "mandou), para aproveitar dados que ele já passou.",
+    "input_schema": {"type": "object", "additionalProperties": False, "required": ["contact_id"], "properties": {
+        "contact_id": {"type": "string", "description": "contact_id que veio do buscar_cliente"}}},
+}, {
     "name": "preparar_contrato",
     "description": "Prepara o contrato de honorários de um cliente que o advogado já fechou e manda para assinatura "
                    "pelo ZapSign, com a Dani falando com o cliente pelo WhatsApp do escritório. Use null no que "
                    "não souber; nunca invente.",
-    "input_schema": {"type": "object", "additionalProperties": False, "required": ["telefone", "nome"], "properties": {
-        "telefone": {"type": "string", "description": "WhatsApp do cliente com DDD"},
+    "input_schema": {"type": "object", "additionalProperties": False, "required": ["nome"], "properties": {
+        "contact_id": _n("string", "Contato achado com buscar_cliente (a Dani escreve na mesma conversa). Prefira "
+                                   "isto ao telefone."),
+        "telefone": _n("string", "WhatsApp do cliente com DDD (só se não houver contact_id)"),
         "nome": {"type": "string", "description": "Nome do cliente (completo, se souber)"},
         "tipo_servico": _n("string", "revisional: processar o banco; defesa_execucao: o banco já executa o cliente; "
                            "extrajudicial: só negociação, sem processo. Se o advogado não disser: revisional.",
@@ -79,8 +236,9 @@ TOOLS = [{
         "valor_divida": _n("number", "Dívida atual em reais"),
         "numero_processo": _n("string", "Nº do processo (defesa em execução)"),
         "honorario_inicial": _n("number", "Honorário inicial combinado, em reais (só se ele disser)"),
-        "entrada_pct": _n("integer", "% de entrada do parcelado, se ele disser"),
-        "honorario_parcelas": _n("integer", "Nº de parcelas depois da entrada, se ele disser"),
+        "entrada_pct": _n("integer", "% de entrada do parcelado, se ele disser. 0 = parcelas iguais sem entrada "
+                                     "(ex.: 'em até 10x' sem falar de entrada)"),
+        "honorario_parcelas": _n("integer", "Nº de parcelas (depois da entrada, se houver), se ele disser"),
         "exito_pct": _n("integer", "% de êxito sobre a economia, se ele disser"),
         "forma_pagamento": _n("string", "Como o cliente vai pagar o honorário inicial (à vista ou parcelado com "
                               "entrada), se o advogado disse", enum=["avista", "parcelado", None]),
@@ -89,6 +247,9 @@ TOOLS = [{
         "nacionalidade": _n("string", ""),
         "eu_preencho": {"type": "boolean", "description": "true se o advogado disse que ele mesmo completa os dados "
                                                           "(a Dani não pede dados ao cliente)"},
+        "so_corrigir": {"type": "boolean", "description": "true para só corrigir honorários ou dados de um contrato "
+                                                          "que já está em andamento, SEM escrever ao cliente "
+                                                          "(exige contact_id)"},
     }},
 }]
 
@@ -97,45 +258,83 @@ def _system() -> str:
     s = settings()
     return f"""Você é {s.nome_assistente}, assistente virtual do {s.nome_escritorio}, falando com o advogado \
 {s.nome_tratamento_advogado} (o seu chefe) pelo WhatsApp do escritório. Ele te dá ordens.
-Hoje você sabe fazer uma coisa: preparar o contrato de honorários de um cliente que ele fechou e mandar para \
-assinatura (ferramenta preparar_contrato). Mensagens marcadas como "do lead" são dele; fotos e PDFs que ele mandar \
-são documentos do cliente (RG, CNH, comprovante de endereço): leia os dados deles.
+Hoje você sabe: preparar o contrato de honorários de um cliente que ele fechou e mandar para assinatura \
+(preparar_contrato), e corrigir honorários ou dados de um contrato em andamento (preparar_contrato com \
+so_corrigir). Você TEM acesso ao Digisac: acha o cliente pelo nome (buscar_cliente) e lê a conversa dele \
+(ler_conversa). Mensagens marcadas como "do lead" são do advogado; fotos e PDFs que ele mandar são documentos do \
+cliente (RG, CNH, comprovante de endereço): leia os dados deles.
 Regras:
-- Use só o que ele escreveu ou o que está nos documentos. Nunca invente dado.
-- Mínimo: telefone (WhatsApp com DDD) e nome do cliente. Se faltar, pergunte só isso.
+- Use só o que ele escreveu, o que a busca trouxe, o que está na conversa do cliente ou nos documentos. Nunca \
+invente dado.
+- Cliente citado pelo nome: chame buscar_cliente na hora. NUNCA peça o telefone sem antes buscar. Achou o cliente: \
+chame ler_conversa para aproveitar dados que ele já mandou (nome completo, CPF, RG, endereço, e-mail, fotos de \
+documentos) e use banco, dívida e resumo que a busca trouxe. Só peça o telefone se a busca não achar ninguém.
+- Na preparar_contrato, mande o contact_id que veio da busca (a Dani escreve na mesma conversa do cliente).
 - Tipo de serviço: revisional (processar o banco), defesa_execucao (o banco já cobra na Justiça), extrajudicial \
 (só negociação). Se ele não disser, use revisional e avise na resposta.
 - Honorários: se ele disser valores, passe. Sem valores, vale o padrão pela faixa da dívida \
 ({_padrao_txt()}; parcelado com {s.honorarios_entrada_pct:g}% de entrada + {s.honorarios_parcelas} parcelas; \
 êxito de {s.honorarios_exito_pct:g}%). Dívida acima de {honorarios._brl(s.limite_fechamento_whatsapp)} sem honorário \
 informado: pergunte o inicial (e, se quiser, entrada, parcelas e % de êxito) antes de chamar a ferramenta.
+- "Em até 10x" (sem falar de entrada) = parcelas iguais: entrada_pct 0.
+- Contratante com representante (curador, procurador, pai/mãe de menor): o sistema ainda NÃO gera contrato com \
+representante. Não prometa isso: avise o advogado que esse contrato precisa ser ajustado por fora antes de assinar.
 - Não peça confirmação antes de chamar a ferramenta: ele já mandou fazer, e a página de aprovação é a conferência \
 final.
 - Responda curto, em português, sem enrolação: o que você fez e o que acontece em seguida.
 - Pedido que não seja contrato: diga que por enquanto você só prepara e envia contrato para assinatura."""
 
 
+def _atendidos() -> set[str]:
+    s = settings()
+    return {x for x in [s.digisac_service_id, *s.lista("rcpcc_service_ids")] if x}
+
+
+def _honorarios(a: dict, divida) -> dict | None:
+    """Honorários que o advogado disse (None = padrão pela faixa da dívida)."""
+    s = settings()
+    if not any(a.get(k) is not None for k in ("honorario_inicial", "entrada_pct", "honorario_parcelas", "exito_pct")):
+        return None
+    parcelas = int(a.get("honorario_parcelas") or s.honorarios_parcelas)
+    if a.get("entrada_pct") is not None:
+        entrada = int(a["entrada_pct"])
+    elif a.get("honorario_parcelas") and parcelas != s.honorarios_parcelas:
+        entrada = 0  # "em até 10x", sem falar de entrada: parcelas iguais
+    else:
+        entrada = int(s.honorarios_entrada_pct)
+    return {"fixo": float(a.get("honorario_inicial") or honorarios.inicial_padrao(divida)), "entrada_pct": entrada,
+            "parcelas": parcelas,
+            "exito_pct": int(a["exito_pct"]) if a.get("exito_pct") is not None else int(s.honorarios_exito_pct),
+            "validado_em": time.time()}
+
+
 async def _preparar(a: dict) -> dict:
     s = settings()
+    contato_id = (a.get("contact_id") or "").strip() or None
+    so_corrigir = bool(a.get("so_corrigir"))
     numero = _telefone(a.get("telefone"))
-    if not numero:
-        return {"ok": False, "erro": "Telefone inválido. Peça o WhatsApp do cliente com DDD."}
-    if _telefone(s.advogado_whatsapp) == numero:
-        return {"ok": False, "erro": "Esse é o número do próprio advogado. Peça o número do cliente."}
+    contato: dict = {}
+    if contato_id:
+        contato = await digisac.get_contato(contato_id)
+        if not contato:
+            return {"ok": False, "erro": "Contato não achado no Digisac. Busque de novo (buscar_cliente)."}
+        if contato.get("isGroup") or contato_id == db.kv_get("contato_advogado"):
+            return {"ok": False, "erro": "Esse contato é um grupo ou o número do próprio advogado. Busque de novo."}
+        numero = numero or _telefone(digisac.numero_do_contato(contato))
+    elif so_corrigir:
+        return {"ok": False, "erro": "Para corrigir, ache o cliente com buscar_cliente e mande o contact_id."}
+    elif not numero:
+        return {"ok": False, "erro": "Sem o cliente: chame buscar_cliente com o nome (ou peça o WhatsApp com DDD)."}
+    if numero and _telefone(s.advogado_whatsapp) == numero:
+        return {"ok": False, "erro": "Esse é o número do próprio advogado. Busque o cliente de novo."}
     if not zapsign.configurado():
         return {"ok": False, "erro": "ZapSign não configurado (falta ZAPSIGN_API_TOKEN no Railway)."}
-    divida = a.get("valor_divida")
-    hon = None
-    if a.get("honorario_inicial"):
-        hon = {"fixo": float(a["honorario_inicial"]),
-               "entrada_pct": int(a["entrada_pct"]) if a.get("entrada_pct") is not None
-               else int(s.honorarios_entrada_pct),
-               "parcelas": int(a.get("honorario_parcelas") or s.honorarios_parcelas),
-               "exito_pct": int(a["exito_pct"]) if a.get("exito_pct") is not None else int(s.honorarios_exito_pct),
-               "validado_em": time.time()}
-    elif divida and honorarios.acima_do_limite(divida):
+    antes = db.get_lead(contato_id) if contato_id else {}
+    divida = a.get("valor_divida") or antes.get("valor_divida_atual")
+    hon = _honorarios(a, divida) or antes.get("honorarios")  # sem valores novos, vale o que já foi combinado
+    if divida and honorarios.acima_do_limite(divida) and not a.get("honorario_inicial") and not hon:
         return {"ok": False, "erro": f"Dívida de {_divida_txt(divida)}, acima do padrão: pergunte o honorário inicial, "
-                                     "em até quantas vezes e o % de êxito."}
+                                     "entrada e parcelas e o % de êxito."}
     tipo = a.get("tipo_servico") or "revisional"
     c = {k: a[k] for k in (*CAMPOS_CONTRATANTE, "nacionalidade") if k != "nome_completo" and a.get(k)}
     c["nome_completo"] = a["nome"]
@@ -147,8 +346,9 @@ async def _preparar(a: dict) -> dict:
         c["forma_pagamento"] = a["forma_pagamento"]
         c["parcelas"] = (honorarios.plano(divida, hon)["parcelas"] if a["forma_pagamento"] == "parcelado"
                          else None)
-    faltam = [r for k, r in CAMPOS_CONTRATANTE.items() if not c.get(k)]
-    if len(a["nome"].split()) < 2:
+    conhecidos = {**(antes.get("contratante") or {}), **c}
+    faltam = [r for k, r in CAMPOS_CONTRATANTE.items() if not conhecidos.get(k)]
+    if len(a["nome"].split()) < 2 and "nome completo" not in faltam:
         faltam.insert(0, "nome completo")
     pedir_ao_cliente = bool(faltam) and not a.get("eu_preencho")
 
@@ -161,17 +361,27 @@ async def _preparar(a: dict) -> dict:
                        "endereço também serve).")
     else:
         abertura += " Assim que ficar pronto, te mando aqui o link para assinar pelo celular."
-    try:
-        r = await digisac.enviar_texto_numero(numero, abertura)
-    except Exception as e:
-        log.exception("Falha ao escrever para o cliente %s", numero)
-        return {"ok": False, "erro": f"O WhatsApp do escritório não conseguiu mandar mensagem para {numero} ({e}). "
-                                     "Se a conta for da API oficial do WhatsApp, o cliente precisa mandar um 'oi' "
-                                     "para o número do escritório antes; depois é só me pedir de novo."[:500]}
-    cid = (r or {}).get("contactId")
-    if not cid:
-        return {"ok": False, "erro": "Mandei a mensagem, mas o Digisac não devolveu o contato. Peça para tentar de "
-                                     "novo em alguns minutos."}
+    mesma_conversa = bool(contato_id) and (not _atendidos() or contato.get("serviceId") in _atendidos())
+    if so_corrigir:
+        cid = contato_id
+    else:
+        try:
+            if mesma_conversa:  # escreve na conversa que o cliente já tem com o escritório
+                await digisac.enviar_texto(contato_id, abertura, contato.get("serviceId"))
+                cid = contato_id
+            elif numero:  # contato de outro número do Digisac: escreve pelo WhatsApp do escritório
+                r = await digisac.enviar_texto_numero(numero, abertura)
+                cid = (r or {}).get("contactId")
+            else:
+                return {"ok": False, "erro": "Esse contato não tem telefone no Digisac. Peça o WhatsApp do cliente."}
+        except Exception as e:
+            log.exception("Falha ao escrever para o cliente %s", contato_id or numero)
+            return {"ok": False, "erro": f"O WhatsApp do escritório não conseguiu mandar mensagem ao cliente ({e}). "
+                                         "Se a conta for da API oficial do WhatsApp, o cliente precisa mandar um "
+                                         "'oi' para o número do escritório antes; depois é só me pedir de novo."[:500]}
+        if not cid:
+            return {"ok": False, "erro": "Mandei a mensagem, mas o Digisac não devolveu o contato. Peça para tentar "
+                                         "de novo em alguns minutos."}
 
     db.get_conversa(cid)
     lead = db.get_lead(cid)
@@ -184,15 +394,26 @@ async def _preparar(a: dict) -> dict:
     if hon:
         lead["honorarios"] = hon
     lead["proposta"] = honorarios.calcular(float(divida or 0), hon)
-    lead["_nota_advogado"] = {"abertura": abertura, "informada": False} if pedir_ao_cliente else None
+    if not so_corrigir or not lead.get("_nota_advogado"):
+        lead["_nota_advogado"] = {"abertura": abertura, "informada": False} if pedir_ao_cliente else None
     db.salvar_lead(cid, lead, lead.get("_score"), "fechado" if not pedir_ao_cliente else "quente")
-    db.salvar_conversa(cid, fluxo="rcpcc", origem="fechado pelo advogado", service_id=s.digisac_service_id,
-                       status="coleta_dados" if pedir_ao_cliente else "fechado", pausado_ate=0,
-                       ultimo_contato=time.time(), followups=0, followup_em=0)
-    resumo = {"cliente": a["nome"], "telefone": numero, "tipo_servico": documentos.SERVICOS[tipo],
-              "honorarios": (lead["proposta"].get("inicial") or {}).get("valor_fmt"), "faltam": faltam}
+    status = "coleta_dados" if pedir_ao_cliente else "fechado"
+    if so_corrigir:
+        db.salvar_conversa(cid, fluxo="rcpcc", status=status, pausado_ate=0)
+    else:
+        db.salvar_conversa(cid, fluxo="rcpcc", origem="fechado pelo advogado",
+                           service_id=contato.get("serviceId") if mesma_conversa else s.digisac_service_id,
+                           status=status, pausado_ate=0, ultimo_contato=time.time(), followups=0, followup_em=0)
+    resumo = {"cliente": a["nome"], "telefone": _fmt_tel(numero or ""), "tipo_servico": documentos.SERVICOS[tipo],
+              "honorarios": (lead["proposta"].get("inicial") or {}).get("texto"),
+              "exito": f"{(lead['proposta'].get('exito') or {}).get('pct_sobre_economia')}%", "faltam": faltam}
+    if so_corrigir and pedir_ao_cliente:
+        return {"ok": True, **resumo, "instrucao": "Corrigido, sem escrever ao cliente. Diga ao advogado, em 1 ou 2 "
+                                                   "linhas, o que ficou valendo e que a Dani continua pedindo ao "
+                                                   "cliente o que falta."}
     if pedir_ao_cliente:
-        log.info("Contrato de %s: Dani pede os dados ao cliente (%s)", cid, ", ".join(faltam))
+        log.info("Contrato de %s: Dani pede os dados ao cliente (%s)%s", cid, ", ".join(faltam),
+                 " na mesma conversa" if mesma_conversa else "")
         return {"ok": True, **resumo, "instrucao": (
             "A Dani já escreveu ao cliente pedindo os dados que faltam. Diga ao advogado, em 2 ou 3 linhas: para quem "
             "escreveu, o que pediu, e que quando o cliente mandar ele recebe as minutas e o link para aprovar; "
@@ -209,11 +430,20 @@ async def _preparar(a: dict) -> dict:
 def _guardar(messages: list[dict], maximo: int = 30) -> list[dict]:
     """Histórico da sessão: sem imagens/PDFs (pesados), no máximo `maximo` mensagens, sempre começando numa mensagem
     do advogado e terminando numa resposta da Dani (senão a API recusa)."""
+    def sem_anexo(blocos: list) -> list:
+        out = []
+        for b in blocos:
+            if b.get("type") in ("image", "document"):
+                continue
+            if b.get("type") == "tool_result" and isinstance(b.get("content"), list):
+                b = {**b, "content": sem_anexo(b["content"]) or [{"type": "text", "text": "[anexo]"}]}
+            out.append(b)
+        return out
+
     leve = []
     for m in messages:
         if isinstance(m.get("content"), list):
-            m = {**m, "content": [b for b in m["content"] if b.get("type") not in ("image", "document")]
-                 or [{"type": "text", "text": "[anexo]"}]}
+            m = {**m, "content": sem_anexo(m["content"]) or [{"type": "text", "text": "[anexo]"}]}
         leve.append(m)
     if not leve or leve[-1]["role"] != "assistant":
         return []
@@ -235,7 +465,7 @@ async def processar(cid: str, conteudo: list[dict], service_id: str | None = Non
         return None
     messages = (sessao.get("hist") or []) + [{"role": "user", "content": conteudo}]
     texto = ""
-    for _ in range(5):
+    for _ in range(8):
         resp = await agent.client().beta.messages.create(
             model=s.claude_model, max_tokens=4000, system=_system(), tools=TOOLS, messages=messages,
             output_config={"effort": "medium"}, betas=["server-side-fallback-2026-07-01"], fallbacks="default")
@@ -248,12 +478,14 @@ async def processar(cid: str, conteudo: list[dict], service_id: str | None = Non
             break
         resultados = []
         for u in usos:
+            fn = {"preparar_contrato": _preparar, "buscar_cliente": _buscar, "ler_conversa": _ler_conversa}.get(u.name)
             try:
-                out = await _preparar(u.input) if u.name == "preparar_contrato" else {"erro": "ferramenta desconhecida"}
+                out = await fn(u.input) if fn else {"erro": "ferramenta desconhecida"}
             except Exception as e:
                 log.exception("Falha em %s", u.name)
                 out = {"ok": False, "erro": f"falha técnica: {e}"[:300]}
-            resultados.append({"type": "tool_result", "tool_use_id": u.id, "content": json.dumps(out, ensure_ascii=False)})
+            resultados.append({"type": "tool_result", "tool_use_id": u.id,
+                               "content": out if isinstance(out, list) else json.dumps(out, ensure_ascii=False)})
         messages.append({"role": "user", "content": resultados})
     db.kv_set("admin_sessao", json.dumps({"ate": time.time() + SESSAO, "hist": _guardar(agent._sem_thinking(messages))},
                                          ensure_ascii=False))

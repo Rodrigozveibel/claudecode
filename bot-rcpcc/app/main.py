@@ -212,6 +212,17 @@ async def limpar_fila(secret: str = "", dias: float = 2, executar: bool = False)
     return {**r, "executado": True, "resultado": dict(resultado)}
 
 
+@app.get("/buscar-cliente")
+async def buscar_cliente(secret: str = "", nome: str = ""):
+    """Testa a busca de cliente pelo nome que a Dani usa nas ordens do advogado."""
+    if secret != settings().webhook_secret or not nome:
+        raise HTTPException(403)
+    passos: list[str] = []
+    achados = await digisac.buscar_contatos(nome, passos=passos)
+    return {"digisac": [{"id": c.get("id"), "nome": digisac._nome_do_contato(c)} for c in achados][:10],
+            "passos": passos, "dani": await comandos._buscar({"nome": nome})}
+
+
 @app.get("/teste-zapsign")
 async def teste_zapsign(secret: str = ""):
     """Confere o token do ZapSign e os dados do escritório que entram no contrato (sem mostrar valores)."""
@@ -449,7 +460,7 @@ async def webhook(request: Request, secret: str = ""):
         if _eh_grupo(m) or cid in s.lista("contatos_ignorados"):
             return {"ok": True}  # grupos de WhatsApp e contatos da lista de ignorados: Dani nunca fala
         atendente = m.get("ticketUserId")
-        if atendente and atendente != dani_id:
+        if atendente and atendente != dani_id and not _coleta_pedida_pelo_advogado(cid):
             log.info("Chamado de %s está com o atendente %s; Dani calada", cid, atendente)
             return {"ok": True}
     if m.get("type") == "ticket":
@@ -478,6 +489,12 @@ async def webhook(request: Request, secret: str = ""):
         t.cancel()
     _timers[cid] = asyncio.create_task(_processar_depois(cid))
     return {"ok": True}
+
+
+def _coleta_pedida_pelo_advogado(cid: str) -> bool:
+    """O advogado mandou a Dani preparar o contrato deste cliente: ela coleta os dados mesmo com o chamado no nome
+    dele no Digisac. Se ele (ou alguém da equipe) escrever ao cliente, a conversa volta para a equipe."""
+    return db.status_conversa(cid) == "coleta_dados" and bool(db.get_lead(cid).get("fechado_pelo_advogado"))
 
 
 async def _processar_depois(cid: str):

@@ -55,8 +55,12 @@ Lead (WhatsApp) -> Digisac -> webhook -> este servidor
 Do número configurado em `ADVOGADO_WHATSAPP`, escreva para o WhatsApp do escritório começando com "Dani" (texto,
 áudio ou fotos dos documentos do cliente):
 
-> Dani, manda o contrato para o João Silva, 12 98888-7777, revisional contra o Pan, dívida de 28 mil.
+> Dani, manda o contrato para o João Silva, revisional contra o Pan, dívida de 28 mil.
 
+- Não precisa do telefone: a Dani acha o cliente no Digisac pelo nome (nome que ele deu à Dani ou nome do contato),
+  lê a conversa dele (inclusive fotos de RG/CNH) e escreve na mesma conversa, mesmo que o chamado esteja com você.
+  Se houver dois parecidos, ela pergunta qual. Teste da busca: `/buscar-cliente?secret=...&nome=Fulano`.
+- Corrigir sem escrever ao cliente: "Dani, no contrato do João, 1.970 em até 10x e 20% de êxito".
 - A Dani escreve ao cliente pelo número do escritório. Se faltarem dados (CPF, RG, endereço...), ela mesma pede e, com
   eles, você recebe as minutas e o link de aprovação. Com os dados completos (ou "eu preencho"), o link vem na hora.
 - Aprovando no link, o contrato vai para o ZapSign e a Dani manda o link de assinatura ao cliente.

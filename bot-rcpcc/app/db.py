@@ -67,6 +67,13 @@ def get_conversa(contact_id: str) -> dict:
         return d
 
 
+def status_conversa(contact_id: str) -> str | None:
+    """Status da conversa sem criar registro (None se a Dani nunca falou com o contato)."""
+    with _lock:
+        row = conn().execute("SELECT status FROM conversas WHERE contact_id=?", (contact_id,)).fetchone()
+    return row["status"] if row else None
+
+
 def salvar_conversa(contact_id: str, **campos) -> None:
     if "mensagens" in campos:
         campos["mensagens"] = json.dumps(campos["mensagens"], ensure_ascii=False)

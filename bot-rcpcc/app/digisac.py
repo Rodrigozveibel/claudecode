@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
+import re
 import unicodedata
 
 import httpx
@@ -285,3 +287,57 @@ async def get_contato(contact_id: str) -> dict:
     async with _client() as c:
         r = await c.get(f"/contacts/{contact_id}")
     return r.json() if r.status_code == 200 else {}
+
+
+def numero_do_contato(c: dict) -> str:
+    """Telefone do contato, só dígitos (ex.: 5512988887777)."""
+    n = (c.get("data") or {}).get("number") or c.get("number") or str(c.get("idFromService") or "").split("@")[0]
+    return re.sub(r"\D", "", str(n or ""))
+
+
+def _nome_do_contato(c: dict) -> str:
+    return " ".join(str(c.get(k) or "") for k in ("name", "internalName", "alternativeName")).strip()
+
+
+# formas de filtrar contato por nome na API (a que funcionar fica guardada); o resultado sempre é conferido aqui,
+# porque se a API ignorar o filtro ela devolve contatos quaisquer
+def _filtros(palavra: str) -> list[tuple[str, dict]]:
+    like = f"%{palavra}%"
+    return [
+        ("or", {"where[$or][0][name][$iLike]": like, "where[$or][1][internalName][$iLike]": like,
+                "where[$or][2][alternativeName][$iLike]": like}),
+        ("name", {"where[name][$iLike]": like}),
+        ("json", {"where": json.dumps({"name": {"$iLike": like}})}),
+        ("query", {"query": json.dumps({"where": {"name": {"$iLike": like}}})}),
+    ]
+
+
+_FILTRO_OK: list[str] = []
+
+
+async def buscar_contatos(termo: str, n: int = 30, passos: list[str] | None = None) -> list[dict]:
+    """Contatos do Digisac (sem grupos) com alguma palavra do termo no nome, nome interno ou nome alternativo."""
+    passos = passos if passos is not None else []
+    palavras = sorted({p for p in _rotulo(termo).split() if len(p) >= 3}, key=len, reverse=True)[:3]
+    achados: dict[str, dict] = {}
+    async with _client() as c:
+        for palavra in palavras:
+            variantes = {palavra, *[w for w in (termo or "").lower().split() if _rotulo(w) == palavra]}
+            for v in variantes:
+                filtros = _filtros(v)
+                if _FILTRO_OK:
+                    filtros = [f for f in filtros if f[0] == _FILTRO_OK[0]]
+                for nome_f, params in filtros:
+                    r = await c.get("/contacts", params={**params, "perPage": n})
+                    itens = [x for x in _itens(r.json()) if isinstance(x, dict)] if r.status_code == 200 else []
+                    bons = [x for x in itens if palavra in _rotulo(_nome_do_contato(x))]
+                    passos.append(f"{nome_f} '{v}' -> HTTP {r.status_code}, {len(itens)} itens, {len(bons)} batem")
+                    if r.status_code != 200 or len(bons) < len(itens):
+                        continue  # erro ou filtro ignorado (veio contato que não bate): tenta a próxima forma
+                    if bons and not _FILTRO_OK:
+                        _FILTRO_OK.append(nome_f)
+                    for x in bons:
+                        if not x.get("isGroup") and x.get("id"):
+                            achados[x["id"]] = x
+                    break
+    return list(achados.values())
