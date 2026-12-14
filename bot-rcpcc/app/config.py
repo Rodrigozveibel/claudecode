@@ -68,7 +68,7 @@ class Settings(BaseSettings):
     # ===== Assinatura digital (ZapSign) =====
     zapsign_api_token: str = ""                       # vazio = assinatura automática desligada
     zapsign_api_url: str = "https://api.zapsign.com.br/api/v1"
-    zapsign_email_escritorio: str = ""                # e-mail de quem assina pelo escritório (vazio = só o cliente)
+    zapsign_email_escritorio: str = ""                # opcional: o ZapSign também manda por e-mail o link do advogado
     vencimento_dias: int = 5                          # sugestão de vencimento da 1ª parcela, dias após aprovar
     url_publica: str = ""                             # endereço do robô; vazio = RAILWAY_PUBLIC_DOMAIN
 

@@ -78,9 +78,22 @@ async def detalhe(doc_token: str) -> dict:
     return r.json()
 
 
-def link_do_signatario(doc: dict, nome: str) -> str | None:
-    sigs = [x for x in doc.get("signers") or [] if isinstance(x, dict)]
-    for x in sigs:
-        if (x.get("name") or "").strip().lower() == nome.strip().lower() and x.get("sign_url"):
-            return x["sign_url"]
-    return next((x.get("sign_url") for x in sigs if x.get("sign_url")), None)
+def _signatario(doc: dict, nome: str) -> dict | None:
+    return next((x for x in doc.get("signers") or [] if isinstance(x, dict)
+                 and (x.get("name") or "").strip().lower() == nome.strip().lower()), None)
+
+
+def link_do_signatario(doc: dict, nome: str, exato: bool = False) -> str | None:
+    """Link de assinatura de `nome`. Sem exato, cai no primeiro link do envelope se o nome não bater."""
+    if (x := _signatario(doc, nome)) and x.get("sign_url"):
+        return x["sign_url"]
+    if exato:
+        return None
+    return next((x.get("sign_url") for x in doc.get("signers") or [] if isinstance(x, dict) and x.get("sign_url")),
+                None)
+
+
+def status_do_signatario(doc: dict, nome: str) -> str | None:
+    """'signed', 'new'... de quem tem esse nome; sem o nome no envelope, vale o status do envelope."""
+    x = _signatario(doc, nome)
+    return x.get("status") if x else doc.get("status")

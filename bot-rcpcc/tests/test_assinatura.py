@@ -26,8 +26,9 @@ def _mocks(monkeypatch):
 
     async def criar(nome, pdf, sigs, ext):
         log["docs"].append((nome, sigs, pdf[:4]))
-        return {"token": f"d{len(log['docs'])}", "signers": [{"name": sigs[0]["name"],
-                                                              "sign_url": f"https://zap/sign/{len(log['docs'])}"}]}
+        n = len(log["docs"])
+        return {"token": f"d{n}", "signers": [{"name": s["name"], "sign_url": f"https://zap/sign/{n}-{i}"}
+                                               for i, s in enumerate(sigs)]}
 
     async def anexar(tok, nome, pdf):
         log["anexos"].append(nome); return True
@@ -77,7 +78,12 @@ def test_abrir_o_link_nao_envia_nada_e_aprovar_envia(monkeypatch, tmp_path):
     assert "Enviado para assinatura" in r.text
     assert len(log["docs"]) == 1 and log["anexos"] == ["Procuração - Maria Teste da Silva"]
     assert log["docs"][0][1][0]["phone_number"] == "12999990000" and log["docs"][0][2] == b"%PDF"
-    assert "https://zap/sign/1" in log["cliente"][0] and "Prontinho, Maria" in log["cliente"][0]
+    assert "https://zap/sign/1-0" in log["cliente"][0] and "Prontinho, Maria" in log["cliente"][0]
+    sigs = log["docs"][0][1]
+    assert [x["name"] for x in sigs] == ["Maria Teste da Silva", "Rodrigo Zveibel Gonçalves"]  # o advogado assina
+    assert "phone_number" not in sigs[1] and not sigs[1]["send_automatic_email"]
+    aviso = next(t for t in log["advogado"] if "Assine o contrato de Maria Teste da Silva" in t)
+    assert "https://zap/sign/1-1" in aviso and "https://zap/sign/1-0" not in aviso  # o link dele, não o do cliente
     r = c.post(f"/aprovar/{token}", content=_form(), headers={"content-type": "application/x-www-form-urlencoded"})
     assert "Já enviado" in r.text and len(log["docs"]) == 1  # clique duplo não manda de novo
 
@@ -109,14 +115,16 @@ def test_assinou_avisa_advogado_e_cliente(monkeypatch, tmp_path):
     db.get_conversa("c4")
     token = assinatura.criar_aprovacao("c4")
     assert asyncio.run(assinatura.aprovar(token, assinatura.ler_formulario(_form())))["ok"]
-    estados = {"d1": "pending"}
+    estados = {"Maria Teste da Silva": "new", "Rodrigo Zveibel Gonçalves": "new"}
 
-    async def detalhe(tok): return {"status": estados[tok]}
+    async def detalhe(tok):
+        return {"status": "pending", "signers": [{"name": n, "status": s} for n, s in estados.items()]}
     monkeypatch.setattr(zapsign, "detalhe", detalhe)
     assert asyncio.run(assinatura.verificar_assinaturas()) == 0
-    estados["d1"] = "signed"
+    estados["Maria Teste da Silva"] = "signed"  # o cliente assinou; o advogado ainda não
     assert asyncio.run(assinatura.verificar_assinaturas()) == 1
-    assert any("CONTRATO ASSINADO" in t and "entrada + 5x" in t and "R$ 2.470,00" in t for t in log["advogado"])
+    assert any("CONTRATO ASSINADO" in t and "entrada + 5x" in t and "R$ 2.470,00" in t
+               and "Falta a sua assinatura: https://zap/sign/1-1" in t for t in log["advogado"])
     assert "Recebemos a sua assinatura, Maria" in log["cliente"][-1]
     assert asyncio.run(assinatura.verificar_assinaturas()) == 0  # não avisa duas vezes
 
@@ -191,6 +199,7 @@ def test_aprovacao_com_curador_quem_assina_e_o_curador(monkeypatch, tmp_path):
     nome_doc, sigs, _ = log["docs"][0]
     assert nome_doc == "Contrato de honorários - Marcos Titular Fictício"
     assert sigs[0]["name"] == "Pedro Curador Fictício" and sigs[0]["email"] == "pedro@exemplo.com"
+    assert sigs[1]["name"] == "Rodrigo Zveibel Gonçalves"
     assert log["anexos"] == ["Procuração - Marcos Titular Fictício"]
     assert "Prontinho, Pedro" in log["cliente"][0]
     rep = db.get_lead("r1")["contratante"]["representante"]

@@ -62,6 +62,11 @@ def criar_aprovacao(cid: str) -> str:
     return token
 
 
+def advogado_signatario() -> str:
+    """Nome de quem assina pelo escritório no ZapSign (o sócio)."""
+    return settings().advogado_nome_completo.title().replace(" De ", " de ").replace(" Da ", " da ")
+
+
 def situacao(cid: str) -> str | None:
     """Status do último link de aprovação do cliente: pendente, enviando, enviado, assinado, nao_aprovado..."""
     token = db.kv_get(f"aprov_cid:{cid}")
@@ -234,9 +239,9 @@ async def _enviar(token: str, a: dict, cid: str, f: dict) -> dict:
     rep = documentos.representante(c)
     quem_assina = rep["nome_completo"] if rep else nome  # com representante, é ele quem assina
     sigs = [zapsign.signatario(quem_assina, telefone, (rep or c).get("email"))]
-    if s.zapsign_email_escritorio:
-        sigs.append(zapsign.signatario(s.escritorio_razao_social, None, s.zapsign_email_escritorio,
-                                       email_automatico=True))
+    pelo_escritorio = advogado_signatario()  # o advogado assina pelo escritório; o link vai ao WhatsApp dele
+    sigs.append(zapsign.signatario(pelo_escritorio, None, s.zapsign_email_escritorio or None,
+                                   email_automatico=bool(s.zapsign_email_escritorio)))
     doc = await zapsign.criar_documento(f"Contrato de honorários - {nome}", pdf_c, sigs, cid)
     docs = [doc["token"]]
     links = [zapsign.link_do_signatario(doc, quem_assina)]
@@ -245,10 +250,21 @@ async def _enviar(token: str, a: dict, cid: str, f: dict) -> dict:
         docs.append(doc2["token"])
         links.append(zapsign.link_do_signatario(doc2, quem_assina))
 
+    link_adv = zapsign.link_do_signatario(doc, pelo_escritorio, exato=True)
+    if s.advogado_whatsapp:
+        try:
+            await digisac.enviar_texto_numero(
+                s.advogado_whatsapp,
+                f"*Assine o contrato de {nome}* (pelo escritório)\n"
+                + (f"{link_adv}\n" if link_adv else "O ZapSign não devolveu o seu link: assine pelo painel do ZapSign.\n")
+                + f"O link do cliente já foi para {quem_assina.split(' ')[0].title()} pelo WhatsApp.")
+        except Exception:
+            log.exception("Falha ao mandar ao advogado o link de assinatura de %s", cid)
+
     pag = ("à vista" if c["forma_pagamento"] == "avista" else
            f"entrada + {c['parcelas']}x" if plano["entrada_pct"] else f"{c['parcelas']}x")
     a.update(status="enviado", enviado=time.time(), docs=docs, links=links, nome=nome, pagamento=pag,
-             vencimento=venc, signatario=quem_assina)
+             vencimento=venc, signatario=quem_assina, escritorio=pelo_escritorio, link_escritorio=link_adv)
     _salvar(token, a)
     db.kv_set("zapsign_envios", json.dumps(_acompanhando() + [token]))
 
@@ -288,13 +304,22 @@ async def verificar_assinaturas() -> int:
         if time.time() - a.get("enviado", 0) > ACOMPANHAR:
             continue
         try:
-            status = [(await zapsign.detalhe(d)).get("status") for d in a["docs"]]
+            detalhes = [await zapsign.detalhe(d) for d in a["docs"]]
         except Exception:
             log.exception("Falha ao consultar o ZapSign (%s)", token)
             seguir.append(token)
             continue
+        cliente = a.get("signatario") or a["nome"]
+        status = [zapsign.status_do_signatario(d, cliente) for d in detalhes]  # vale a assinatura do cliente
+        falta_escritorio = bool(a.get("escritorio")) and \
+            zapsign.status_do_signatario(detalhes[0], a["escritorio"]) != "signed"
         ctx = agent.Contexto(contact_id=a["cid"], nome=a.get("nome", ""))
-        if all(x == "signed" for x in status):
+        if any(d.get("status") == "refused" for d in detalhes) or any(x == "refused" for x in status):
+            a["status"] = "recusado_pelo_cliente"
+            _salvar(token, a)
+            await agent._avisar_advogado(ctx, "Cliente RECUSOU a assinatura no ZapSign",
+                                         f"{a['nome']}: confira o motivo no ZapSign e fale com ele.")
+        elif all(x == "signed" for x in status):
             assinados += 1
             a["status"] = "assinado"
             _salvar(token, a)
@@ -303,17 +328,14 @@ async def verificar_assinaturas() -> int:
                 or honorarios._brl(honorarios.plano(None, lead.get("honorarios"))["fixo"])
             await agent._avisar_advogado(ctx, "CONTRATO ASSINADO - emitir a cobrança",
                                          f"{a['nome']}\nHonorário inicial: {inicial} ({a['pagamento']}), "
-                                         f"1º vencimento {a['vencimento']}.")
+                                         f"1º vencimento {a['vencimento']}."
+                                         + (f"\nFalta a sua assinatura: {a.get('link_escritorio') or 'veja no ZapSign'}"
+                                            if falta_escritorio else ""))
             primeiro = (a.get("signatario") or a["nome"]).split(" ")[0].title()
             await digisac.enviar_texto(a["cid"], (
                 f"Recebemos a sua assinatura, {primeiro}! Seja muito bem-vindo(a) ao {s.nome_escritorio}. "
                 "Agora a nossa equipe vai te enviar por aqui as instruções de pagamento e os próximos passos."),
                 db.get_conversa(a["cid"]).get("service_id"))
-        elif any(x == "refused" for x in status):
-            a["status"] = "recusado_pelo_cliente"
-            _salvar(token, a)
-            await agent._avisar_advogado(ctx, "Cliente RECUSOU a assinatura no ZapSign",
-                                         f"{a['nome']}: confira o motivo no ZapSign e fale com ele.")
         else:
             seguir.append(token)
     db.kv_set("zapsign_envios", json.dumps(seguir))
@@ -380,7 +402,8 @@ def pagina_aprovacao(token: str, f: dict | None = None, erros: list[str] | None 
                       f"name='parcelas' inputmode='numeric' value='{e('parcelas')}'></div>")
     corpo = f"""<h1>Aprovar contrato</h1>
 <p>Confira os dados. Ao aprovar, o contrato e a procuração, com o mesmo texto das minutas que você recebeu, sem o
-aviso de minuta, vão para o ZapSign e a Dani manda o link de assinatura ao cliente.</p>{sem_zap}{erro}
+aviso de minuta, vão para o ZapSign, a Dani manda o link de assinatura ao cliente e você recebe no WhatsApp o seu
+link para assinar pelo escritório.</p>{sem_zap}{erro}
 <form method='post' action='/aprovar/{html.escape(token)}'>
 <div class='card'><label for='tipo_servico'>Tipo de serviço</label><select id='tipo_servico' name='tipo_servico'>
 {tipos}</select><p class='dica'>A procuração vai sempre: para o processo ou, na extrajudicial, para negociar com

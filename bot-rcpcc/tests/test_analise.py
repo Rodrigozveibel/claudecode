@@ -115,7 +115,13 @@ def test_contrato_tem_resumo_visual_law_e_verdana():
                                                    "a entrada em 15/01/2027")
     assert "ação revisional do seu contrato com Banco Pan S.A." in linhas["Para quê"]
     assert "não são devolvidos" in linhas["Se o processo não der resultado"]
-    assert linhas["Quanto custa no final"].startswith("30% da economia gerada: a dívida de hoje (R$ 25.000,00)")
+    assert linhas["Quanto custa no final"] == ("30% da economia: o total que o banco cobra menos o que você vai pagar, "
+                                               "calculado no final, no acordo ou na decisão final")
+    texto = " ".join(b.texto for b in blocos)
+    assert "base de cálculo" not in texto and "25.000" not in texto and "valor nominal" not in texto
+    assert "**1.2.** Os serviços abrangem" in texto and "**1.3.** Não estão incluídos recursos" in texto
+    assert ("sobre a economia gerada ao CONTRATANTE, apurada ao final, na data do acordo ou do trânsito em julgado"
+            in texto)
     assert linhas["Assinatura"] == "Eletrônica, pelo ZapSign"
     assert len(next(b for b in blocos if b.tipo == "passos").linhas) == 5
     resumos = [b.texto for b in blocos if b.tipo == "destaque"]
@@ -211,7 +217,8 @@ def test_contrato_extrajudicial_sem_nada_de_processo():
                      "trânsito em julgado", "improcedência", "Comarca competente", "gratuidade", "direitos em processo"):
         assert judicial not in txt, judicial
     assert "**NEGOCIAÇÃO EXTRAJUDICIAL** da dívida do CONTRATANTE perante **BANCO X S.A.**" in txt
-    assert "Não estão incluídos o ajuizamento de ação judicial" in txt
+    assert "**1.2.** Não estão incluídos o ajuizamento de ação judicial" in txt and "base de cálculo" not in txt
+    assert "apurada ao final, na data do acordo, assim entendida" in txt and "25.000" not in txt
     resumo = dict(next(b for b in ext if b.tipo == "resumo").linhas)
     assert "Se não houver acordo" in resumo and "Despesas" in resumo and "Despesas do processo" not in resumo
     assert "acréscimos da cláusula 2.5," in txt  # sem a cláusula de sucumbência, a numeração anda uma casa
@@ -230,4 +237,14 @@ def test_contrato_diz_pix_na_chave_cnpj():
         txt = " ".join(b.texto for b in bl)
         assert "por PIX, na chave CNPJ nº 23.481.388/0001-95, de titularidade do CONTRATADO" in txt
         resumo = dict(next(b for b in bl if b.tipo == "resumo").linhas)
-        assert resumo["Como pagar"].startswith("PIX na chave CNPJ 23.481.388/0001-95")
+        assert resumo["Como pagar"] == "PIX na chave CNPJ 23.481.388/0001-95 (R Zveibel Sociedade Individual de Advocacia)"
+
+
+def test_titulo_do_documento_em_preto():
+    estilos = documentos._estilos()
+    assert estilos["titulo"].textColor == "#000000" and estilos["subtitulo"].textColor == documentos.VERMELHO
+    from docx import Document
+    bl = documentos.contrato({"nome_completo": "Joana Teste"}, "Banco X", 25_000, "15/01/2027", final=True)
+    d = Document(io.BytesIO(documentos.render_docx(bl)))
+    titulo = next(p for p in d.paragraphs if p.text.startswith("CONTRATO DE PRESTAÇÃO"))
+    assert all(str(r.font.color.rgb) == "000000" for r in titulo.runs if r.text.strip())

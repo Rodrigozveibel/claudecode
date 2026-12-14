@@ -71,7 +71,9 @@ Do número configurado em `ADVOGADO_WHATSAPP`, escreva para o WhatsApp do escrit
 - Pagamento: o contrato diz PIX na chave CNPJ do escritório (ou boleto/cartão, se o escritório emitir).
 - A Dani escreve ao cliente pelo número do escritório. Se faltarem dados (CPF, RG, endereço...), ela mesma pede e, com
   eles, você recebe as minutas e o link de aprovação. Com os dados completos (ou "eu preencho"), o link vem na hora.
-- Aprovando no link, o contrato vai para o ZapSign e a Dani manda o link de assinatura ao cliente.
+- Aprovando no link, o contrato vai para o ZapSign, a Dani manda o link de assinatura ao cliente e você recebe no
+  WhatsApp o seu link para assinar pelo escritório (o aviso de "assinado" sai quando o cliente assina e lembra se
+  falta a sua assinatura).
 - Honorários: sem valor na ordem, vale o padrão (até o limite). Acima do limite ela pergunta o valor combinado.
 - Depois de uma ordem, as mensagens seguintes em 30 minutos continuam a conversa sem precisar do "Dani".
 - Mensagens suas que não começam com "Dani" continuam ignoradas. Desligar: `COMANDOS_ADVOGADO=false`.

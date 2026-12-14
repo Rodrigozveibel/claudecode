@@ -108,6 +108,7 @@ def _v(x) -> str:
 LOGO = BASE / "templates" / "logo_rz.png"
 VERMELHO = "#B81F2E"
 TEXTO_COR = "#262626"
+TITULO_COR = "#000000"  # nome do documento lá em cima: preto (pedido do advogado)
 CINZA = "#707070"
 TINTA = "#FBEEEF"   # fundo dos quadros
 FIO = "#EBC9CD"     # linhas finas
@@ -170,7 +171,7 @@ def _estilos() -> dict[str, ParagraphStyle]:
         return ParagraphStyle(nome, **{**base, **kw})
 
     return {
-        "titulo": e("titulo", fontName=fb, fontSize=15, leading=20, alignment=TA_CENTER, textColor=VERMELHO,
+        "titulo": e("titulo", fontName=fb, fontSize=15, leading=20, alignment=TA_CENTER, textColor=TITULO_COR,
                     spaceBefore=2, spaceAfter=10),
         "subtitulo": e("subtitulo", fontName=fb, textColor=VERMELHO),
         "texto": e("texto", alignment=TA_JUSTIFY, spaceAfter=7),
@@ -442,7 +443,7 @@ def render_docx(blocos: list[Bloco]) -> bytes:
 
     for b in blocos:
         if b.tipo == "titulo":
-            add(b.texto, WD_ALIGN_PARAGRAPH.CENTER, True, 15, vermelho)
+            add(b.texto, WD_ALIGN_PARAGRAPH.CENTER, True, 15, RGBColor.from_string(TITULO_COR.lstrip("#")))
         elif b.tipo == "subtitulo":
             add(b.texto.upper(), WD_ALIGN_PARAGRAPH.LEFT, True, cor=vermelho)
         elif b.tipo in ("centro", "aviso"):
@@ -674,7 +675,6 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
     cidade = _v(s.escritorio_cidade)
     banco_txt, banco_up = _v(banco), _v(banco).upper()
     proc_txt = f", processo nº {processo}" if processo else ""
-    divida_txt = f"{brl(valor_divida)} ({extenso_reais(valor_divida) if valor_divida else PREENCHER})"
     rep = representante(c)
     quem = _v(c.get("nome_completo")) + (f", representado(a) por {REPRESENTANTES[rep['tipo']][0]} "
                                          f"{_v(rep.get('nome_completo'))}" if rep else "")
@@ -718,17 +718,17 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
         objeto = [f"**1.1.** O CONTRATADO prestará ao CONTRATANTE serviços advocatícios para propor e acompanhar, "
                   f"até o fim, **AÇÃO REVISIONAL DE CONTRATO BANCÁRIO** em face de **{banco_up}**, para revisar os "
                   "juros e os encargos cobrados e reduzir a dívida do CONTRATANTE."]
-    objeto.append(f"**1.2.** Nesta data, o valor nominal da dívida do CONTRATANTE perante a instituição financeira "
-                  f"corresponde a **{divida_txt}**, que é a base de cálculo dos honorários de êxito (cláusula 2).")
     if judicial:
-        objeto += ["**1.3.** Os serviços abrangem a atuação em 1ª e 2ª instâncias, incluindo audiências, recursos, "
+        objeto += ["**1.2.** Os serviços abrangem a atuação em 1ª e 2ª instâncias, incluindo audiências, recursos, "
                    "cumprimento de sentença e eventual acordo judicial ou extrajudicial sobre o mesmo objeto.",
-                   "**1.4.** Não estão incluídos recursos aos tribunais superiores (STJ e STF), ações autônomas ou "
+                   "**1.3.** Não estão incluídos recursos aos tribunais superiores (STJ e STF), ações autônomas ou "
                    "outros processos que não decorram diretamente deste objeto, que dependerão de novo ajuste."]
         despesas = "Pedimos a justiça gratuita. Se for negada, custas, perícias e diligências ficam por sua conta"
         sem_resultado = ("Se o processo não der resultado", "Não há honorário de êxito; os honorários iniciais não "
                                                             "são devolvidos")
         por_meio = "por sentença, acordo ou qualquer outra forma de solução"
+        apurada = "na data do acordo ou do trânsito em julgado da decisão que definir o valor devido"
+        no_final = "no acordo ou na decisão final"
         devidos = ("na data da celebração do acordo ou do trânsito em julgado da decisão que definir o valor devido, "
                    "e poderão ser parcelados mediante ajuste entre as partes. Havendo levantamento de valores em favor "
                    "do CONTRATANTE, ele autoriza a retenção ou o destaque do percentual devido ao CONTRATADO, nos "
@@ -744,12 +744,14 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
         resultado = "dependem da decisão judicial e do tempo do processo"
         compartilha = "o Poder Judiciário, a parte contrária e terceiros indispensáveis ao serviço"
     else:
-        objeto.append("**1.3.** Não estão incluídos o ajuizamento de ação judicial, a defesa em processo judicial ou "
+        objeto.append("**1.2.** Não estão incluídos o ajuizamento de ação judicial, a defesa em processo judicial ou "
                       "qualquer outro serviço que não decorra diretamente deste objeto, que dependerão de novo ajuste.")
         despesas = "Só eventuais custos de cartório, certidões ou notificações, se forem necessários"
         sem_resultado = ("Se não houver acordo", "Não há honorário de êxito; os honorários iniciais não são "
                                                  "devolvidos")
         por_meio = "por acordo com a instituição financeira ou qualquer outra forma de solução"
+        apurada = "na data do acordo"
+        no_final = "no acordo"
         devidos = "na data da celebração do acordo e poderão ser parcelados mediante ajuste entre as partes"
         nao_devolve = ("da negociação e não serão devolvidos se a instituição financeira não aceitar acordo, nem em "
                        "caso de desistência ou revogação do mandato")
@@ -760,7 +762,9 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
         profissionais = "contadores, avaliadores"
         resultado = "dependem da negociação com a instituição financeira"
         compartilha = "a instituição financeira credora e terceiros indispensáveis ao serviço"
-    exito_resumo = f"{pct:g}% da economia gerada: a dívida de hoje ({brl(valor_divida)}) menos o que você pagar no final"
+    razao = s.escritorio_razao_social.title().replace(" De ", " de ").replace(" Da ", " da ")
+    exito_resumo = (f"{pct:g}% da economia: o total que o banco cobra menos o que você vai pagar, calculado no final, "
+                    f"{no_final}")
     sucumbencia = (" Os honorários que o juiz mandar o banco pagar ficam com o escritório e não saem do seu dinheiro."
                    if judicial else "")
 
@@ -769,10 +773,10 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
         Bloco("titulo", "CONTRATO DE PRESTAÇÃO DE SERVIÇOS ADVOCATÍCIOS E HONORÁRIOS"),
         Bloco("resumo", "ESTE CONTRATO EM 1 MINUTO", [
             ["Quem contrata", quem],
-            ["Quem presta o serviço", s.escritorio_razao_social.title().replace(" De ", " de ")],
+            ["Quem presta o serviço", razao],
             ["Para quê", para_que],
             ["Quanto custa para começar", comecar],
-            ["Como pagar", f"PIX na chave CNPJ {_v(s.escritorio_cnpj)} ({_v(s.escritorio_razao_social).title()})"],
+            ["Como pagar", f"PIX na chave CNPJ {_v(s.escritorio_cnpj)} ({razao})"],
             ["Quanto custa no final", exito_resumo],
             list(sem_resultado),
             ["Despesas" + (" do processo" if judicial else ""), despesas],
@@ -795,9 +799,10 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
         Bloco("texto", "**2.1.** Pelos serviços, o CONTRATANTE pagará ao CONTRATADO:"),
         Bloco("texto", f"a) **Honorários iniciais de {brl(fixo)}** ({extenso_reais(fixo)}), {pagamento};"),
         Bloco("texto", f"b) **Honorários de êxito de {pct:g}%** ({_ate_mil(int(pct))} por cento) sobre a economia "
-                       f"gerada ao CONTRATANTE, assim entendida a diferença entre o valor nominal da dívida indicado "
-                       f"na cláusula 1.2 e o valor efetivamente pago para quitá-la, {por_meio}. Sem economia, não há "
-                       "honorário de êxito."),
+                       f"gerada ao CONTRATANTE, apurada ao final, {apurada}, assim entendida a diferença entre o "
+                       f"valor total da dívida cobrado pela instituição financeira, com todos os encargos, e o valor "
+                       f"final que o CONTRATANTE pagar para quitá-la, {por_meio}. Sem economia, não há honorário de "
+                       "êxito."),
         Bloco("tabela", "cabecalho,total", quadro),
         Bloco("texto", f"**2.2.** Os honorários de êxito são devidos {devidos}."),
         *([Bloco("texto", "**2.3.** Os honorários de sucumbência fixados pelo juízo pertencem exclusivamente ao "
