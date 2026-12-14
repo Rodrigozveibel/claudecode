@@ -42,8 +42,11 @@ Lead (WhatsApp) -> Digisac -> webhook -> este servidor
   passa para a equipe (Lei 14.181/2021).
 - Quando alguém da equipe responde no ticket, o robô **fica calado por 12h** naquele contato.
 - Follow-up automático se o lead sumir (só leads do criativo, das 8h às 21h, textos em `app/followup.py`):
-  1º 2h depois do silêncio; 2º no dia seguinte às 10h; 3º no mesmo dia às 16h; 4º 2 dias depois às 16h;
-  5º (despedida) 5 dias depois às 16h. Se o lead responde, a régua recomeça; se alguém da equipe responde, ela para.
+  1º 2h depois do silêncio; 2º no dia seguinte às 10h; 3º (despedida, "ou vai ou racha") no mesmo dia às 16h. Depois
+  do 3º a Dani **encerra o chamado no Digisac** (sai da fila), salvo se estiver com alguém da equipe. Se o lead
+  responde, a régua recomeça e a Dani retoma de onde parou; se alguém da equipe responde, ela para.
+- Limpar a fila de conversas antigas paradas: `/limpar-fila?secret=...&dias=2` só conta; com `&executar=true`
+  encerra os chamados (sem mandar mensagem ao lead).
 - Regras da OAB (Provimento 205/2021) estão no prompt: não promete resultado, não fala de honorários, não orienta
   parar de pagar e se apresenta como assistente virtual.
 

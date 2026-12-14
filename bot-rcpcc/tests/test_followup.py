@@ -30,9 +30,7 @@ def test_regua_padrao():
     assert simular(ts("2026-12-01 14:00")) == [
         "2026-12-01 16:00",  # 2h depois
         "2026-12-02 10:00",  # dia seguinte 10h
-        "2026-12-02 16:00",  # mesmo dia 16h
-        "2026-12-04 16:00",  # 2 dias depois, 16h
-        "2026-12-09 16:00",  # 5 dias depois, 16h
+        "2026-12-02 16:00",  # mesmo dia 16h: despedida e chamado encerrado
     ]
 
 
@@ -53,7 +51,7 @@ def test_segundo_atrasado_empurra_o_terceiro():
 def test_mensagens_com_e_sem_nome():
     t, _ = followup.mensagem("triagem", 0, "Fulana Teste")
     assert t.startswith("Oi, Fulana!")
-    t, _ = followup.mensagem("oferta", 4, "")
+    t, _ = followup.mensagem("oferta", 2, "")
     assert t.startswith("Oi!")
     for status, lista in followup.MENSAGENS.items():
         assert len(lista) == followup.TOTAL, status
@@ -85,4 +83,51 @@ def test_loop_envia_so_o_que_venceu(tmp_path, monkeypatch):
     assert n == 1 and enviados[0][0] == "a"
     assert db.get_conversa("a")["followups"] == 1
     assert asyncio.run(main._rodar_followups(tmp_path, mimetypes)) == 0  # o 2º só no dia seguinte
+    config.settings.cache_clear(); db._conn = None
+
+
+def test_despedida_encerra_o_chamado_e_limpeza_da_fila(tmp_path, monkeypatch):
+    import asyncio, mimetypes, time
+    from fastapi.testclient import TestClient
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "e.db"))
+    monkeypatch.setenv("WEBHOOK_SECRET", "x")
+    monkeypatch.setenv("ADVOGADO_WHATSAPP", "5512900000000")
+    from app import config, db, digisac, main
+    config.settings.cache_clear(); db._conn = None
+    enviados, fechados, avisos = [], [], []
+    donos = {"a": {"userId": None}, "b": {"userId": "DANI"}, "h": {"userId": "HUMANO"}, "s": None, "cd": {}}
+
+    async def texto(cid, t, sid=None): enviados.append(cid); return {}
+    async def ticket(cid): return donos[cid]
+    async def fechar(cid): fechados.append(cid)
+    async def aviso(n, t): avisos.append(t); return {}
+    monkeypatch.setattr(digisac, "enviar_texto", texto)
+    monkeypatch.setattr(digisac, "ticket_atual", ticket)
+    monkeypatch.setattr(digisac, "encerrar_ticket", fechar)
+    monkeypatch.setattr(digisac, "enviar_texto_numero", aviso)
+    monkeypatch.setattr(main, "datetime", type("D", (), {"now": staticmethod(
+        lambda tz=None: datetime(2026, 12, 2, 17, 0, tzinfo=ZoneInfo(TZ)))}))
+    agora = datetime(2026, 12, 2, 17, 0, tzinfo=ZoneInfo(TZ)).timestamp()
+    monkeypatch.setattr(main, "time", type("T", (), {"time": staticmethod(lambda: agora)}))
+    db.kv_set("dani_user_id", "DANI")
+    # 2 lembretes já enviados; o 3º (despedida) venceu
+    for cid, st in (("a", "oferta"), ("cd", "coleta_dados")):
+        db.get_conversa(cid)
+        db.salvar_conversa(cid, fluxo="rcpcc", status=st, ultimo_contato=agora - 30 * 3600, followups=2,
+                           followup_em=agora - 8 * 3600)
+    assert asyncio.run(main._rodar_followups(tmp_path, mimetypes)) == 2
+    assert db.get_conversa("a")["status"] == "encerrado" and "a" in fechados
+    assert db.get_conversa("cd")["status"] == "coleta_dados" and "cd" in fechados
+    assert "não mandou os dados" in avisos[0]
+    # limpeza da fila: conta sem mexer; executando, não toca chamado de atendente
+    for cid, st in (("b", "triagem"), ("h", "triagem"), ("s", "reuniao")):
+        db.get_conversa(cid)
+        db.salvar_conversa(cid, fluxo="rcpcc", status=st, ultimo_contato=agora - 5 * 86400)
+    c = TestClient(main.app)
+    r = c.get("/limpar-fila?secret=x&dias=2").json()
+    assert r["total"] == 3 and r["executado"] is False and db.get_conversa("b")["status"] == "triagem"
+    r = c.get("/limpar-fila?secret=x&dias=2&executar=true").json()
+    assert r["resultado"] == {"encerrado": 1, "com_atendente": 1, "sem_chamado": 1}
+    assert db.get_conversa("b")["status"] == "encerrado" and db.get_conversa("h")["status"] == "triagem"
+    assert c.get("/limpar-fila?secret=errado").status_code == 403
     config.settings.cache_clear(); db._conn = None

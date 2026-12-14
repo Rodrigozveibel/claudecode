@@ -109,6 +109,18 @@ def existe(tabela: str, msg_id: str) -> bool:
         return conn().execute(f"SELECT 1 FROM {tabela} WHERE id=?", (msg_id,)).fetchone() is not None
 
 
+def conversas_paradas(status: tuple[str, ...], antes_de: float) -> list[dict]:
+    """Conversas da Dani sem movimento desde `antes_de` (para tirar da fila do Digisac)."""
+    marcas = ",".join("?" * len(status))
+    with _lock:
+        rows = conn().execute(
+            "SELECT contact_id, status, fluxo, ultimo_contato FROM conversas "
+            f"WHERE status IN ({marcas}) AND ultimo_contato > 0 AND ultimo_contato < ? AND pausado_ate < ?",
+            (*status, antes_de, time.time()),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def conversas_em_silencio(status: tuple[str, ...], max_followups: int) -> list[dict]:
     """Leads RCPCC cuja última mensagem foi da Dani, sem humano no ticket e com follow-up pendente."""
     agora = time.time()

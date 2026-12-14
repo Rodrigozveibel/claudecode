@@ -259,6 +259,21 @@ async def transferir_ticket(contact_id: str, comentario: str, departamento_id: s
         log.exception("Falha ao transferir ticket de %s (o aviso ao advogado ainda é enviado)", contact_id)
 
 
+async def ticket_atual(contact_id: str) -> dict | None:
+    """Chamado aberto do contato (None se não houver). Levanta erro se o Digisac não responder."""
+    contato = await get_contato(contact_id)
+    if not contato:
+        raise RuntimeError("contato não encontrado no Digisac")
+    tid = contato.get("currentTicketId")
+    if not tid:
+        return None
+    async with _client() as c:
+        r = await c.get(f"/tickets/{tid}")
+    if r.status_code != 200:
+        raise RuntimeError(f"chamado {tid}: HTTP {r.status_code}")
+    return r.json()
+
+
 async def encerrar_ticket(contact_id: str) -> None:
     try:
         await _post(f"/contacts/{contact_id}/ticket/close", {})

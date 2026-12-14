@@ -182,6 +182,30 @@ async def teste_audio(secret: str = "", contact_id: str = ""):
     return {**r, **await audio.diagnostico(arq)}
 
 
+@app.get("/limpar-fila")
+async def limpar_fila(secret: str = "", dias: float = 2, executar: bool = False):
+    """Conversas da Dani paradas há mais de `dias` (triagem, reunião, oferta). Sem executar=true só CONTA (não mexe
+    em nada). Com executar=true, encerra o chamado no Digisac (sem mandar mensagem ao lead) e marca como encerrada;
+    chamado que está com alguém da equipe não é tocado. Se o lead escrever depois, a Dani retoma."""
+    from collections import Counter
+    if secret != settings().webhook_secret:
+        raise HTTPException(403)
+    paradas = db.conversas_paradas(("triagem", "reuniao", "oferta"), time.time() - dias * 86400)
+    r = {"paradas_ha_mais_de_dias": dias, "total": len(paradas),
+         "por_status": dict(Counter(c["status"] for c in paradas)),
+         "por_fluxo": dict(Counter(c["fluxo"] or "?" for c in paradas))}
+    if not executar:
+        return {**r, "executado": False, "como_executar": "repita com &executar=true"}
+    resultado = Counter()
+    for c in paradas:
+        o = await _fechar_chamado_da_dani(c["contact_id"])
+        if o in ("encerrado", "sem_chamado"):
+            db.salvar_conversa(c["contact_id"], status="encerrado", followups=followup.TOTAL)
+        resultado[o] += 1
+    log.info("Limpeza da fila: %s", dict(resultado))
+    return {**r, "executado": True, "resultado": dict(resultado)}
+
+
 @app.get("/teste-zapsign")
 async def teste_zapsign(secret: str = ""):
     """Confere o token do ZapSign e os dados do escritório que entram no contrato (sem mostrar valores)."""
@@ -843,7 +867,43 @@ async def _rodar_followups(pasta, mimetypes) -> int:
         db.salvar_conversa(c["contact_id"], followups=n + 1, followup_em=agora)
         log.info("Follow-up %s/%s enviado para %s (%s)", n + 1, followup.TOTAL, c["contact_id"], c["status"])
         enviados += 1
+        if n + 1 >= followup.TOTAL:  # despedida enviada: tira o chamado da fila
+            await _encerrar_por_silencio(c)
     return enviados
+
+
+async def _fechar_chamado_da_dani(cid: str) -> str:
+    """Encerra o chamado no Digisac se ele não estiver com alguém da equipe. Devolve o que aconteceu."""
+    try:
+        t = await digisac.ticket_atual(cid)
+    except Exception as e:
+        log.warning("Não consegui ver o chamado de %s: %s", cid, e)
+        return "erro"
+    if t is None:
+        return "sem_chamado"
+    dono = t.get("userId")
+    if dono and dono != db.kv_get("dani_user_id"):
+        return "com_atendente"
+    await digisac.encerrar_ticket(cid)
+    return "encerrado"
+
+
+async def _encerrar_por_silencio(c: dict) -> None:
+    """Depois do último follow-up sem resposta. Se o lead voltar a escrever, a Dani retoma de onde parou."""
+    s, cid = settings(), c["contact_id"]
+    if c["status"] == "coleta_dados":  # cliente que o advogado fechou: não vira "encerrado", e o advogado sabe
+        if s.advogado_whatsapp:
+            nome = db.get_lead(cid).get("nome") or "cliente"
+            try:
+                await digisac.enviar_texto_numero(s.advogado_whatsapp, (
+                    f"*Cliente não mandou os dados do contrato*\n{nome}: {followup.TOTAL} lembretes sem resposta. "
+                    "Tirei o chamado da fila; se ele responder, eu retomo."))
+            except Exception:
+                log.exception("Falha ao avisar o advogado sobre %s", cid)
+    else:
+        db.salvar_conversa(cid, status="encerrado")
+    r = await _fechar_chamado_da_dani(cid)
+    log.info("Régua terminou para %s (%s): chamado %s", cid, c["status"], r)
 
 
 async def _enviar_ou_alertar(r: dict, texto: str, hora: str) -> None:
