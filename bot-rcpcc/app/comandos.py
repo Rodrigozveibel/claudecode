@@ -1,7 +1,7 @@
 """Ordens do advogado para a Dani, pelo WhatsApp do escritório.
 
 O advogado escreve do número configurado em ADVOGADO_WHATSAPP para o número do escritório, começando com "Dani":
-    "Dani, manda o contrato para o João Silva, 12 98888-7777, revisional contra o Pan, dívida de 28 mil, 10x."
+    "Dani, manda o contrato para o João Silva, 12 98888-7777, revisional contra o Pan, dívida de 28 mil."
 Pode ser por texto, áudio (com a transcrição ligada) ou com fotos/PDF dos documentos do cliente.
 
 Fluxo do contrato de um cliente que o advogado fechou por fora (no particular):
@@ -21,6 +21,7 @@ import time
 import unicodedata
 
 from . import assinatura, db, digisac, documentos, honorarios, zapsign
+from .validacao import _padrao_txt
 from .config import settings
 
 log = logging.getLogger("comandos")
@@ -77,12 +78,12 @@ TOOLS = [{
         "banco": _n("string", "Banco ou financeira (parte contrária)"),
         "valor_divida": _n("number", "Dívida atual em reais"),
         "numero_processo": _n("string", "Nº do processo (defesa em execução)"),
-        "honorario_inicial": _n("number", "Honorário inicial combinado, em reais"),
-        "parcelas_max": _n("integer", "Em até quantas vezes o honorário inicial pode ser parcelado"),
-        "exito_pct": _n("integer", "% de êxito sobre a economia"),
-        "forma_pagamento": _n("string", "Como o cliente vai pagar o honorário inicial, se o advogado disse",
-                              enum=["avista", "parcelado", None]),
-        "parcelas": _n("integer", "Em quantas parcelas o cliente vai pagar, se o advogado disse"),
+        "honorario_inicial": _n("number", "Honorário inicial combinado, em reais (só se ele disser)"),
+        "entrada_pct": _n("integer", "% de entrada do parcelado, se ele disser"),
+        "honorario_parcelas": _n("integer", "Nº de parcelas depois da entrada, se ele disser"),
+        "exito_pct": _n("integer", "% de êxito sobre a economia, se ele disser"),
+        "forma_pagamento": _n("string", "Como o cliente vai pagar o honorário inicial (à vista ou parcelado com "
+                              "entrada), se o advogado disse", enum=["avista", "parcelado", None]),
         "cpf": _n("string", ""), "rg": _n("string", ""), "estado_civil": _n("string", ""),
         "profissao": _n("string", ""), "endereco_com_cep": _n("string", ""), "email": _n("string", ""),
         "nacionalidade": _n("string", ""),
@@ -104,10 +105,10 @@ Regras:
 - Mínimo: telefone (WhatsApp com DDD) e nome do cliente. Se faltar, pergunte só isso.
 - Tipo de serviço: revisional (processar o banco), defesa_execucao (o banco já cobra na Justiça), extrajudicial \
 (só negociação). Se ele não disser, use revisional e avise na resposta.
-- Honorários: se ele disser valores, passe. Sem valores, vale o padrão ({honorarios._brl(s.honorarios_fixo)} em até \
-{s.honorarios_parcelas_max}x + {s.honorarios_exito_pct:g}% de êxito) para dívida de até \
-{honorarios._brl(s.limite_fechamento_whatsapp)}. Dívida acima disso sem honorário informado: pergunte o inicial, as \
-parcelas e o % de êxito antes de chamar a ferramenta.
+- Honorários: se ele disser valores, passe. Sem valores, vale o padrão pela faixa da dívida \
+({_padrao_txt()}; parcelado com {s.honorarios_entrada_pct:g}% de entrada + {s.honorarios_parcelas} parcelas; \
+êxito de {s.honorarios_exito_pct:g}%). Dívida acima de {honorarios._brl(s.limite_fechamento_whatsapp)} sem honorário \
+informado: pergunte o inicial (e, se quiser, entrada, parcelas e % de êxito) antes de chamar a ferramenta.
 - Não peça confirmação antes de chamar a ferramenta: ele já mandou fazer, e a página de aprovação é a conferência \
 final.
 - Responda curto, em português, sem enrolação: o que você fez e o que acontece em seguida.
@@ -127,7 +128,9 @@ async def _preparar(a: dict) -> dict:
     hon = None
     if a.get("honorario_inicial"):
         hon = {"fixo": float(a["honorario_inicial"]),
-               "parcelas_max": int(a.get("parcelas_max") or s.honorarios_parcelas_max),
+               "entrada_pct": int(a["entrada_pct"]) if a.get("entrada_pct") is not None
+               else int(s.honorarios_entrada_pct),
+               "parcelas": int(a.get("honorario_parcelas") or s.honorarios_parcelas),
                "exito_pct": int(a["exito_pct"]) if a.get("exito_pct") is not None else int(s.honorarios_exito_pct),
                "validado_em": time.time()}
     elif divida and honorarios.acima_do_limite(divida):
@@ -142,7 +145,8 @@ async def _preparar(a: dict) -> dict:
         c["valor_divida"] = divida
     if a.get("forma_pagamento"):
         c["forma_pagamento"] = a["forma_pagamento"]
-        c["parcelas"] = a.get("parcelas") if a["forma_pagamento"] == "parcelado" else None
+        c["parcelas"] = (honorarios.plano(divida, hon)["parcelas"] if a["forma_pagamento"] == "parcelado"
+                         else None)
     faltam = [r for k, r in CAMPOS_CONTRATANTE.items() if not c.get(k)]
     if len(a["nome"].split()) < 2:
         faltam.insert(0, "nome completo")
@@ -268,13 +272,13 @@ def nota_para_dani(lead: dict) -> str | None:
     hon = lead.get("proposta") or {}
     ini, ex = hon.get("inicial") or {}, hon.get("exito") or {}
     tipo = documentos.tipo_servico(lead)
-    pag = ("forma de pagamento já definida: " + (f"parcelado em {c['parcelas']}x" if c.get("forma_pagamento") ==
+    pag = ("forma de pagamento já definida: " + ("parcelado (entrada + parcelas)" if c.get("forma_pagamento") ==
            "parcelado" else "à vista")) if c.get("forma_pagamento") else \
-        f"pergunte se prefere pagar à vista ou parcelado (em até {ini.get('parcelas_max')}x)"
+        f"pergunte se prefere pagar à vista ou parcelado ({ini.get('texto')})"
     return ("[sistema: este contato JÁ FECHOU com o advogado, que pediu para você preparar o contrato. Você já "
             f"enviou a ele: \"{n['abertura']}\". Dados já conhecidos: {json.dumps(conhecidos, ensure_ascii=False)}. "
             f"Banco: {lead.get('banco') or 'pergunte'}; dívida: {_divida_txt(lead.get('valor_divida_atual'))}; tipo "
-            f"de serviço: {tipo}; honorário inicial {ini.get('valor_fmt')} e êxito de {ex.get('pct_sobre_economia')}% "
+            f"de serviço: {tipo}; honorário inicial {ini.get('texto')} e êxito de {ex.get('pct_sobre_economia')}% "
             f"da economia; {pag}. NÃO faça triagem, qualificação, análise nem proposta. Só colete o que falta (leia "
             "fotos de documentos se ele mandar) e chame registrar_fechamento com esse tipo_servico. Dúvida sobre o "
             "caso ou sobre os honorários: diga que o advogado responde e chame transferir_humano.]")

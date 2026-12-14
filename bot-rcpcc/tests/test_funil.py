@@ -12,16 +12,25 @@ def _cfg(monkeypatch, tmp_path, **env):
 
 
 def test_honorarios_desligado_nao_cita_valor(monkeypatch, tmp_path):
-    _cfg(monkeypatch, tmp_path, HONORARIOS_FIXO=0)
+    _cfg(monkeypatch, tmp_path, HONORARIOS_FIXO=0, HONORARIOS_FAIXAS="")
     assert honorarios.calcular(20_000)["configurado"] is False
 
 
 def test_proposta_ate_30_mil(monkeypatch, tmp_path):
     _cfg(monkeypatch, tmp_path)
-    r = honorarios.calcular(25_000)
-    assert r["transferir_para_advogado"] is False
-    assert r["inicial"]["valor"] == 1970 and r["inicial"]["valor_parcela_fmt"] == "R$ 197,00"
-    assert r["exito"]["pct_sobre_economia"] == 20 and "parcelado" in r["exito"]["parcelamento"]
+    r = honorarios.calcular(20_000)  # até R$ 20 mil: R$ 1.970, 30% de entrada + 5 parcelas, êxito de 30%
+    assert r["transferir_para_advogado"] is False and r["inicial"]["valor"] == 1970
+    assert r["inicial"]["texto"] == "R$ 1.970,00 à vista ou 30% de entrada (R$ 591,00) + 5x de R$ 275,80"
+    assert r["exito"]["pct_sobre_economia"] == 30 and "parcelado" in r["exito"]["parcelamento"]
+    for divida in (20_000.01, 25_000, 30_000):  # acima de R$ 20 mil até R$ 30 mil: R$ 2.470
+        r = honorarios.calcular(divida)
+        assert r["inicial"]["texto"] == "R$ 2.470,00 à vista ou 30% de entrada (R$ 741,00) + 5x de R$ 345,80"
+    # a entrada absorve os centavos: o total sempre fecha
+    pc = honorarios.parcelamento({"fixo": 2333.33, "entrada_pct": 30, "parcelas": 5, "exito_pct": 30})
+    assert round(pc["entrada"] + 5 * pc["parcela"], 2) == 2333.33
+    # faixas configuráveis no Railway
+    _cfg(monkeypatch, tmp_path, HONORARIOS_FAIXAS="25000:2000;30000:3000")
+    assert honorarios.calcular(24_000)["inicial"]["valor"] == 2000 and honorarios.calcular(26_000)["inicial"]["valor"] == 3000
 
 
 def test_acima_de_30_mil_vai_para_advogado_da_area_sem_valores(monkeypatch, tmp_path):
@@ -86,7 +95,7 @@ def test_prompt_usa_dani_e_escritorio(monkeypatch, tmp_path):
 def test_definicao_da_economia_na_proposta(monkeypatch, tmp_path):
     _cfg(monkeypatch, tmp_path)
     e = honorarios.calcular(25_000)["exito"]
-    assert "MENOS" in e["definicao_economia"] and "R$ 6 mil" in e["exemplo_ilustrativo"]
+    assert "MENOS" in e["definicao_economia"] and "30% disso, R$ 9.000,00" in e["exemplo_ilustrativo"]
 
 
 def test_lembretes_de_reuniao(monkeypatch, tmp_path):

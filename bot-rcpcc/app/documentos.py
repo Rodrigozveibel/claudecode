@@ -568,21 +568,32 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
     s = settings()
     tipo = tipo if tipo in SERVICOS else "revisional"
     judicial = tem_processo(tipo)
-    fixo, _, pct = honorarios.valores(hon)
-    n = int(c["parcelas"]) if c.get("forma_pagamento") == "parcelado" and (c.get("parcelas") or 0) > 1 else 1
-    parcelado = n > 1
-    if parcelado:
+    p = honorarios.plano(valor_divida, hon)
+    fixo, pct = p["fixo"], p["exito_pct"]
+    parcelado = c.get("forma_pagamento") == "parcelado"
+    venc = (lambda k: _ultimo_vencimento(vencimento, k) if vencimento else PREENCHER)  # k-ésimo mês a partir do 1º
+    if parcelado and p["entrada_pct"]:  # entrada + saldo em parcelas (padrão do escritório)
+        pc = honorarios.parcelamento(p)
+        n, e, par = pc["n"], pc["entrada"], pc["parcela"]
+        pagamento = (f"sendo {brl(e)} ({extenso_reais(e)}) a título de entrada, com vencimento em {_v(vencimento)}, "
+                     f"e o saldo em {n} ({_ate_mil(n)}) parcelas iguais, mensais e sucessivas de {brl(par)} "
+                     f"({extenso_reais(par)}), sendo o vencimento da primeira em {venc(2)} e o da última em "
+                     f"{venc(n + 1)}")
+        valor_ini = f"{brl(fixo)}: entrada de {brl(e)} + {n}x de {brl(par)}"
+        if vencimento:
+            valor_ini += f" (entrada em {vencimento})"
+    elif parcelado and (c.get("parcelas") or 0) > 1:  # validação antiga, sem entrada: parcelas iguais
+        n = int(c["parcelas"])
         pagamento = (f"em {n} ({_ate_mil(n)}) parcelas iguais, mensais e sucessivas de {brl(fixo / n)} "
                      f"({extenso_reais(round(fixo / n, 2))}), sendo o vencimento da primeira em {_v(vencimento)} e "
-                     f"o da última em {_ultimo_vencimento(vencimento, n) if vencimento else PREENCHER}")
+                     f"o da última em {venc(n)}")
+        valor_ini = f"{brl(fixo)} em {n}x de {brl(fixo / n)}" + (f" (1ª parcela em {vencimento})" if vencimento else "")
     else:
         pagamento = f"à vista, com vencimento em {_v(vencimento)}"
+        valor_ini = f"{brl(fixo)} à vista" + (f" (vencimento em {vencimento})" if vencimento else "")
     cidade = _v(s.escritorio_cidade)
     banco_txt, banco_up = _v(banco), _v(banco).upper()
     proc_txt = f", processo nº {processo}" if processo else ""
-    valor_ini = f"{brl(fixo)} à vista" if not parcelado else f"{brl(fixo)} em {n}x de {brl(fixo / n)}"
-    if vencimento:
-        valor_ini += f" ({'1ª parcela' if parcelado else 'vencimento'} em {vencimento})"
 
     if tipo == "defesa_execucao":
         o_que = f"Sua defesa na ação de execução movida por {banco_txt}, com acompanhamento do processo."
@@ -892,11 +903,21 @@ def analise_para_lead(lead: dict, analise: dict) -> list[Bloco] | None:
 
 
 # ---------------------------------------------------------------- proposta
+def _iniciais_proposta(p: dict) -> str:
+    pc = honorarios.parcelamento(p)
+    if p["entrada_pct"]:
+        return (f"**{brl(p['fixo'])}** à vista ou **{p['entrada_pct']:g}% de entrada ({brl(pc['entrada'])}) + "
+                f"{pc['n']}x de {brl(pc['parcela'])}**")
+    if pc["n"] > 1:
+        return f"**{brl(p['fixo'])}** à vista ou em até **{pc['n']}x de {brl(pc['parcela'])}**"
+    return f"**{brl(p['fixo'])}** à vista"
+
+
 def proposta(lead: dict, valor_divida: float | None) -> list[Bloco]:
     """Proposta de honorários em visual law. Valores vêm só da configuração; nada é estimado pela IA."""
     s = settings()
-    fixo, n, pct = honorarios.valores(lead.get("honorarios"))
-    n = max(1, n)
+    p = honorarios.plano(valor_divida, lead.get("honorarios"))
+    fixo, pct = p["fixo"], p["exito_pct"]
     nome = _limpo((lead.get("contratante") or {}).get("nome_completo") or lead.get("nome"))
     banco = _limpo(lead.get("banco")).rstrip(".") or "o banco"
     caso = [[rot, val] for rot, val in (
@@ -926,8 +947,7 @@ def proposta(lead: dict, valor_divida: float | None) -> list[Bloco]:
         ]),
         Bloco("subtitulo", "Investimento"),
         Bloco("resumo", "HONORÁRIOS", [
-            ["Iniciais", f"**{brl(fixo)}** à vista ou em até **{n}x de {brl(fixo / n)}**"
-                         if n > 1 else f"**{brl(fixo)}** à vista"],
+            ["Iniciais", _iniciais_proposta(p)],
             ["De êxito", f"**{pct:g}% sobre a economia** que o caso gerar{exito_parc}. "
                          "Sem economia, não há êxito."],
             ["Custas", "Pedimos a justiça gratuita. Custas só se o pedido for negado."
@@ -936,7 +956,7 @@ def proposta(lead: dict, valor_divida: float | None) -> list[Bloco]:
         Bloco("destaque", "**Como se calcula a economia:** é o valor que o banco cobra hoje menos o valor que você "
                           "efetivamente pagar ao final, por acordo ou por decisão judicial. *Exemplo hipotético, só "
                           "para entender a conta:* se o banco cobra R$ 50.000,00 e ao final o valor a pagar fica em "
-                          "R$ 20.000,00, a economia é de R$ 30.000,00 e o êxito, de R$ 6.000,00."),
+                          f"R$ 20.000,00, a economia é de R$ 30.000,00 e o êxito, de {brl(30000 * pct / 100)}."),
         Bloco("subtitulo", "Próximos passos"),
         Bloco("passos", linhas=[
             ["Você aceita a proposta", "É só responder aqui no WhatsApp."],

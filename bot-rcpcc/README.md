@@ -9,7 +9,7 @@ reunião com quem tem potencial**. Ouve áudio (transcrição) e responde em áu
 Abordagem -> qualificação (tipos de contrato, dívida, atraso, cobranças, cartões bloqueados, foto do contrato)
 -> geração de valor -> decisões e depoimentos (`knowledge/materiais/`) -> o que está incluso -> objeções
 -> história do lead (áudio) -> dois caminhos pela dívida total:
-- **até R$ 30 mil:** proposta calculada pelo sistema (R$ 1.970 parcelável + 20% da economia, parcelável) ->
+- **até R$ 30 mil:** proposta calculada pelo sistema (até R$ 20 mil: R$ 1.970; até R$ 30 mil: R$ 2.470; à vista ou 30% de entrada + 5x; êxito de 30% da economia, parcelável) ->
   coleta dos dados com **validação de CPF** -> você recebe "CONTRATO FECHADO" e envia contrato, procuração e cobrança;
 - **acima de R$ 30 mil:** sem preço no WhatsApp; a Dani agenda reunião online gratuita com o advogado.
 

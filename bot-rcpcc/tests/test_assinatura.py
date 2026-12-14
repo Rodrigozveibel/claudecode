@@ -55,7 +55,8 @@ def test_versao_final_sem_aviso_de_minuta_e_com_vencimento(monkeypatch, tmp_path
     _cfg(monkeypatch, tmp_path)
     blocos = documentos.contrato(CONTRATANTE, "Banco X", 25000, vencimento="10/01/2099", final=True)
     textos = " ".join(b.texto for b in blocos)
-    assert "MINUTA" not in textos and "vencimento da primeira em 10/01/2099" in textos
+    assert "MINUTA" not in textos and "entrada, com vencimento em 10/01/2099" in textos
+    assert "vencimento da primeira em 10/02/2099 e o da última em 10/06/2099" in textos
     assert not documentos.pendentes(blocos)
     assert documentos.pendentes(documentos.contrato(CONTRATANTE, "Banco X", 25000))  # minuta: sem vencimento
     assert "MINUTA" not in " ".join(b.texto for b in documentos.procuracao(CONTRATANTE, "Banco X", final=True))
@@ -115,7 +116,7 @@ def test_assinou_avisa_advogado_e_cliente(monkeypatch, tmp_path):
     assert asyncio.run(assinatura.verificar_assinaturas()) == 0
     estados["d1"] = "signed"
     assert asyncio.run(assinatura.verificar_assinaturas()) == 1
-    assert any("CONTRATO ASSINADO" in t and "10x" in t for t in log["advogado"])
+    assert any("CONTRATO ASSINADO" in t and "entrada + 5x" in t and "R$ 2.470,00" in t for t in log["advogado"])
     assert "Recebemos a sua assinatura, Maria" in log["cliente"][-1]
     assert asyncio.run(assinatura.verificar_assinaturas()) == 0  # não avisa duas vezes
 

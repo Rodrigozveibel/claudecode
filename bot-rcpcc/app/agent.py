@@ -144,8 +144,10 @@ TOOLS = [
                 "email": _nullable("string", ""),
                 "telefone": _nullable("string", ""),
                 "valor_divida": _nullable("number", ""),
-                "forma_pagamento": {"type": "string", "enum": ["avista", "parcelado"]},
-                "parcelas": _nullable("integer", "Nº de parcelas do honorário inicial, se parcelado"),
+                "forma_pagamento": {"type": "string", "enum": ["avista", "parcelado"],
+                                    "description": "parcelado = entrada + parcelas, como em calcular_honorarios"},
+                "parcelas": _nullable("integer", "Nº de parcelas depois da entrada, se parcelado (o de "
+                                                 "calcular_honorarios)"),
                 "documentos_recebidos": {"type": "boolean", "description": "Já mandou os documentos do checklist"},
                 "tipo_servico": {"type": "string", "enum": ["revisional", "defesa_execucao", "extrajudicial"],
                                  "description": "revisional: vamos processar o banco (contrato + procuração + "
@@ -554,14 +556,20 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
             preparando = ("o contrato e a procuração estão sendo preparados" if com_processo
                           else "o contrato está sendo preparado")
             ctx.status_novo = "fechado"
-            prop = lead.get("proposta") or {}
-            pag = args["forma_pagamento"] + (f" {args['parcelas']}x" if args.get("parcelas") else "")
+            plano = honorarios.plano(divida_lead, lead.get("honorarios"))
+            if args["forma_pagamento"] == "parcelado" and plano["entrada_pct"]:
+                lead["contratante"]["parcelas"] = plano["parcelas"]  # com entrada, o nº de parcelas é o do plano
+                db.salvar_lead(ctx.contact_id, lead, lead.get("_score"), "fechado")
+            lead["proposta"] = prop = honorarios.calcular(divida_lead, lead.get("honorarios"))
+            db.salvar_lead(ctx.contact_id, lead, lead.get("_score"), "fechado")
+            pag = ("à vista" if args["forma_pagamento"] == "avista" else
+                   f"entrada + {plano['parcelas']}x" if plano["entrada_pct"] else f"{args.get('parcelas') or ''}x")
             await _avisar_advogado(ctx, f"CONTRATO FECHADO - emitir {papeis} e cobrança",
                                    f"{args['nome_completo']} | CPF {args['cpf']}\n"
                                    f"Serviço: {documentos.SERVICOS[lead['tipo_servico']]}"
                                    + (f" (processo {args['numero_processo']})" if args.get("numero_processo") else "")
                                    + "\n"
-                                   f"Inicial: {(prop.get('inicial') or {}).get('valor_fmt')} ({pag})\n"
+                                   f"Inicial: {(prop.get('inicial') or {}).get('valor_fmt') or 'a definir'} ({pag})\n"
                                    f"Êxito: {(prop.get('exito') or {}).get('pct_sobre_economia')}% da economia\n"
                                    f"Documentos recebidos: {'sim' if args['documentos_recebidos'] else 'NÃO'}\n"
                                    f"Faltando: {', '.join(faltam) or 'nada'}")

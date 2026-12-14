@@ -64,7 +64,7 @@ def _primeiro_nome(lead: dict) -> str:
 def ler_formulario(corpo: bytes) -> dict:
     from urllib.parse import parse_qs
     q = parse_qs(corpo.decode("utf-8", "replace"), keep_blank_values=True)
-    return {k: (q.get(k) or [""])[0].strip() for k in ("fixo", "parcelas_max", "exito_pct", "tipo_servico")}
+    return {k: (q.get(k) or [""])[0].strip() for k in ("fixo", "entrada_pct", "parcelas", "exito_pct", "tipo_servico")}
 
 
 def validar(f: dict) -> tuple[dict, list[str]]:
@@ -74,11 +74,17 @@ def validar(f: dict) -> tuple[dict, list[str]]:
     if not fixo or fixo < 100:
         erros.append("Honorário inicial: informe um valor como 4.500,00")
     try:
-        n = int(f.get("parcelas_max") or 0)
+        entrada = int((f.get("entrada_pct") or "0").replace("%", "").strip())
+    except ValueError:
+        entrada = -1
+    if not 0 <= entrada <= 90:
+        erros.append("Entrada: um número inteiro de 0 a 90 (%)")
+    try:
+        n = int(f.get("parcelas") or 0)
     except ValueError:
         n = 0
     if not 1 <= n <= PARCELAS_MAX:
-        erros.append(f"Parcelas: de 1 (só à vista) a {PARCELAS_MAX}")
+        erros.append(f"Parcelas depois da entrada: de 1 a {PARCELAS_MAX}")
     try:
         pct = int((f.get("exito_pct") or "").replace("%", "").strip())
     except ValueError:
@@ -87,15 +93,14 @@ def validar(f: dict) -> tuple[dict, list[str]]:
         erros.append(f"Êxito: um número inteiro de 0 a {EXITO_MAX} (%)")
     if f.get("tipo_servico") not in documentos.SERVICOS:
         erros.append("Escolha o tipo de serviço")
-    return {"fixo": fixo, "parcelas_max": n, "exito_pct": pct}, erros
+    return {"fixo": fixo, "entrada_pct": entrada, "parcelas": n, "exito_pct": pct}, erros
 
 
 # ------------------------------------------------------------------ aplicar
 def _mensagem(lead: dict, r: dict) -> str:
     primeiro = _primeiro_nome(lead)
     ini, ex = r["inicial"], r["exito"]
-    inicial = (f"{ini['valor_fmt']}, à vista ou em até {ini['parcelas_max']}x de {ini['valor_parcela_fmt']}"
-               if ini["parcelas_max"] > 1 else f"{ini['valor_fmt']} à vista")
+    inicial = ini["texto"]
     exito = (f"{ex['pct_sobre_economia']:g}% só sobre a economia que o caso gerar (sem economia, não há êxito)"
              if ex["pct_sobre_economia"] else "")
     return (f"{'Oi, ' + primeiro + '! ' if primeiro else 'Oi! '}O advogado da nossa área bancária analisou o seu "
@@ -149,13 +154,13 @@ async def _enviar(token: str, a: dict, cid: str, hon: dict, tipo: str) -> dict:
     db.salvar_conversa(cid, status="oferta", pausado_ate=0, followups=0, followup_em=0, ultimo_contato=time.time())
     a.update(status="enviada", enviada=time.time(), honorarios=hon, nome=lead.get("nome") or "")
     _salvar(token, a)
-    log.info("Proposta validada de %s enviada (inicial %s, %sx, êxito %s%%)", cid, hon["fixo"],
-             hon["parcelas_max"], hon["exito_pct"])
+    log.info("Proposta validada de %s enviada (inicial %s, entrada %s%% + %sx, êxito %s%%)", cid, hon["fixo"],
+             hon["entrada_pct"], hon["parcelas"], hon["exito_pct"])
     if s.advogado_whatsapp:
         try:
             await digisac.enviar_texto_numero(
                 s.advogado_whatsapp, f"Proposta enviada a {lead.get('nome') or 'lead'}: inicial "
-                f"{r['inicial']['valor_fmt']} (até {hon['parcelas_max']}x) + êxito de {hon['exito_pct']}%. "
+                f"{r['inicial']['texto']} + êxito de {hon['exito_pct']}%. "
                 "A Dani segue com ele até o fechamento; o contrato vem para a sua aprovação como sempre.")
         except Exception:
             log.exception("Falha ao confirmar a proposta ao advogado")
@@ -176,10 +181,10 @@ def nota_para_dani(lead: dict) -> str | None:
     hon = lead.get("honorarios")
     if not hon or lead.get("_proposta_validada_informada", True):
         return None
-    fixo, n, pct = honorarios.valores(hon)
+    p = honorarios.plano(None, hon)
     return ("[sistema: enquanto a conversa estava com a equipe, o advogado da área bancária VALIDOU os honorários "
-            f"deste caso e você já enviou ao lead a proposta em PDF: honorário inicial {honorarios._brl(fixo)} "
-            f"(à vista ou em até {n}x) e êxito de {pct:g}% sobre a economia. O limite de valor da dívida NÃO se aplica "
+            f"deste caso e você já enviou ao lead a proposta em PDF: honorário inicial {honorarios.texto_inicial(p)} "
+            f"e êxito de {p['exito_pct']:g}% sobre a economia. O limite de valor da dívida NÃO se aplica "
             "a este caso: siga a partir da etapa 8 (oferta) e da 9 (fechamento) aqui mesmo. Se precisar dos valores "
             "de novo, chame calcular_honorarios, que devolve os validados. Não negocie outros valores: pedido de "
             "desconto -> transferir_humano.]")
@@ -205,6 +210,16 @@ def _resumo_caso(lead: dict, resumo: str) -> str:
     return (f"<table class='caso'>{tab}</table>" + (f"<p class='dica' style='white-space:pre-line'>{e(resumo)}</p>" if resumo else ""))
 
 
+def _padrao_txt() -> str:
+    ant = 0.0
+    partes = []
+    for teto, valor in honorarios.faixas():
+        partes.append(f"{honorarios._brl(valor)} para dívida {'até' if not ant else f'de {honorarios._brl(ant)} a'} "
+                      f"{honorarios._brl(teto)}")
+        ant = teto
+    return "; ".join(partes) or honorarios._brl(settings().honorarios_fixo)
+
+
 def pagina(token: str, f: dict | None = None, erros: list[str] | None = None) -> str:
     a = _carregar(token)
     if not a or time.time() - a["criado"] > VALIDADE:
@@ -221,16 +236,17 @@ def pagina(token: str, f: dict | None = None, erros: list[str] | None = None) ->
     s = settings()
     lead = db.get_lead(a["cid"])
     divida = _divida(lead)
-    f = f or {"fixo": "", "parcelas_max": str(s.honorarios_parcelas_max), "exito_pct": f"{s.honorarios_exito_pct:g}",
-              "tipo_servico": documentos.tipo_servico(lead)}
+    f = f or {"fixo": "", "entrada_pct": f"{s.honorarios_entrada_pct:g}", "parcelas": str(s.honorarios_parcelas),
+              "exito_pct": f"{s.honorarios_exito_pct:g}", "tipo_servico": documentos.tipo_servico(lead)}
     e = (lambda k: html.escape(str(f.get(k) or ""), quote=True))
     tipos = "".join(f"<option value='{k}'{' selected' if f.get('tipo_servico') == k else ''}>"
                     f"{html.escape(v[0].upper() + v[1:])}</option>" for k, v in documentos.SERVICOS.items())
     erro = "".join(f"<div class='erro'>{html.escape(x)}</div>" for x in erros or [])
     limite = honorarios._brl(s.limite_fechamento_whatsapp)
     ref = ""
-    if divida and s.limite_fechamento_whatsapp:
-        prop = s.honorarios_fixo / s.limite_fechamento_whatsapp * divida
+    teto, maior = (honorarios.faixas() or [(s.limite_fechamento_whatsapp, s.honorarios_fixo)])[-1]
+    if divida and teto:
+        prop = maior / teto * divida
         ref = (f" Na mesma proporção do padrão, seria cerca de {honorarios._brl(round(prop, -1))} "
                "(só referência, você decide).")
     t = html.escape(token)
@@ -241,11 +257,13 @@ PDF com esses valores e segue com ele até o fechamento (o contrato ainda passa 
 <form method='post' action='/validar/{t}'>
 <div class='card'><label for='fixo'>Honorário inicial (R$)</label>
 <input id='fixo' name='fixo' inputmode='decimal' placeholder='ex.: 4.500,00' value='{e('fixo')}'>
-<p class='dica'>Padrão até {limite}: {honorarios._brl(s.honorarios_fixo)}.{html.escape(ref)}</p>
-<div class='linha'><div><label for='parcelas_max'>Parcelas (até)</label>
-<input id='parcelas_max' name='parcelas_max' inputmode='numeric' value='{e('parcelas_max')}'></div>
-<div><label for='exito_pct'>Êxito (% da economia)</label>
-<input id='exito_pct' name='exito_pct' inputmode='numeric' value='{e('exito_pct')}'></div></div>
+<p class='dica'>Padrão: {html.escape(_padrao_txt())}.{html.escape(ref)}</p>
+<div class='linha'><div><label for='entrada_pct'>Entrada (%)</label>
+<input id='entrada_pct' name='entrada_pct' inputmode='numeric' value='{e('entrada_pct')}'></div>
+<div><label for='parcelas'>Parcelas depois</label>
+<input id='parcelas' name='parcelas' inputmode='numeric' value='{e('parcelas')}'></div></div>
+<label for='exito_pct'>Êxito (% da economia)</label>
+<input id='exito_pct' name='exito_pct' inputmode='numeric' value='{e('exito_pct')}'>
 <label for='tipo_servico'>Tipo de serviço</label><select id='tipo_servico' name='tipo_servico'>{tipos}</select></div>
 <button class='ok' type='submit'>Validar e a Dani manda a proposta</button></form>
 <form method='post' action='/validar/{t}/nao'>

@@ -73,9 +73,12 @@ class Settings(BaseSettings):
     url_publica: str = ""                             # endereço do robô; vazio = RAILWAY_PUBLIC_DOMAIN
 
     # ===== Honorários e regra de fechamento =====
-    honorarios_fixo: float = 1970.0           # honorário inicial fixo (0 = robô não cita valores)
-    honorarios_parcelas_max: int = 10         # inicial parcelável em até N vezes
-    honorarios_exito_pct: float = 20.0        # % sobre a economia gerada
+    # honorário inicial por faixa de dívida: "teto:valor;teto:valor" (dívida até o teto paga aquele valor)
+    honorarios_faixas: str = "20000:1970;30000:2470"
+    honorarios_fixo: float = 1970.0           # usado só se não houver faixas (0 e sem faixas = robô não cita valores)
+    honorarios_entrada_pct: float = 30.0      # parcelado = entrada de X% + parcelas do saldo
+    honorarios_parcelas: int = 5              # nº de parcelas depois da entrada
+    honorarios_exito_pct: float = 30.0        # % sobre a economia gerada
     exito_parcelas_max: int = 0               # 0 = "parcelável, condições combinadas"
     # dívidas acima deste valor não fecham no WhatsApp: passam para um advogado da área bancária
     limite_fechamento_whatsapp: float = 30000.0

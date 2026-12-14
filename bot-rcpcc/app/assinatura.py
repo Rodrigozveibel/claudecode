@@ -88,7 +88,7 @@ def valores_iniciais(cid: str) -> dict:
              valor_divida=(f"{divida:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") if divida else ""),
              forma_pagamento=c.get("forma_pagamento") or "parcelado",
              tipo_servico=documentos.tipo_servico(lead), numero_processo=lead.get("numero_processo") or "",
-             parcelas=str(c.get("parcelas") or honorarios.valores(lead.get("honorarios"))[1]),
+             parcelas=str(c.get("parcelas") or honorarios.plano(divida, lead.get("honorarios"))["parcelas"]),
              vencimento=(datetime.now(ZoneInfo(s.fuso)).date() + timedelta(days=s.vencimento_dias)).isoformat())
     return v
 
@@ -103,9 +103,10 @@ def ler_formulario(corpo: bytes) -> dict:
 
 
 def validar(f: dict, hon: dict | None = None) -> list[str]:
-    """hon: honorários validados pelo advogado para o caso (mudam o máximo de parcelas)."""
+    """hon: honorários validados pelo advogado para o caso. No padrão (com entrada) o nº de parcelas é fixo."""
     s = settings()
-    max_parc = honorarios.valores(hon)[1]
+    p = honorarios.plano(None, hon)
+    max_parc = p["parcelas"]
     erros = [f"Preencha: {rotulo}" for k, rotulo in CAMPOS if not f.get(k)]
     if f.get("cpf") and not honorarios.cpf_valido(f["cpf"]):
         erros.append("CPF inválido")
@@ -115,7 +116,7 @@ def validar(f: dict, hon: dict | None = None) -> list[str]:
         erros.append("Escolha o tipo de serviço")
     if f.get("forma_pagamento") not in ("avista", "parcelado"):
         erros.append("Escolha a forma de pagamento")
-    if f.get("forma_pagamento") == "parcelado":
+    if f.get("forma_pagamento") == "parcelado" and not p["entrada_pct"]:
         try:
             n = int(f.get("parcelas") or 0)
         except ValueError:
@@ -159,13 +160,16 @@ async def _enviar(token: str, a: dict, cid: str, f: dict) -> dict:
     s = settings()
     lead = db.get_lead(cid)
     c = {**(lead.get("contratante") or {}), **{k: f[k] for k, _ in CAMPOS if k not in ("banco", "valor_divida")}}
-    c.update(forma_pagamento=f["forma_pagamento"],
-             parcelas=int(f["parcelas"]) if f["forma_pagamento"] == "parcelado" else None,
-             valor_divida=_brl_para_float(f["valor_divida"]))
+    plano = honorarios.plano(_brl_para_float(f["valor_divida"]), lead.get("honorarios"))
+    parcelas = None
+    if f["forma_pagamento"] == "parcelado":  # com entrada, o nº de parcelas é o do plano
+        parcelas = plano["parcelas"] if plano["entrada_pct"] else int(f["parcelas"])
+    c.update(forma_pagamento=f["forma_pagamento"], parcelas=parcelas, valor_divida=_brl_para_float(f["valor_divida"]))
     venc = date.fromisoformat(f["vencimento"]).strftime("%d/%m/%Y")
     tipo, processo = f["tipo_servico"], f.get("numero_processo") or None
     c.update(tipo_servico=tipo, numero_processo=processo)
-    lead.update(contratante=c, banco=f["banco"], tipo_servico=tipo, numero_processo=processo)
+    lead.update(contratante=c, banco=f["banco"], tipo_servico=tipo, numero_processo=processo,
+                proposta=honorarios.calcular(c["valor_divida"] or 0, lead.get("honorarios")))
     db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
 
     contrato = documentos.contrato(c, f["banco"], c["valor_divida"], vencimento=venc, final=True, tipo=tipo,
@@ -198,7 +202,8 @@ async def _enviar(token: str, a: dict, cid: str, f: dict) -> dict:
         docs.append(doc2["token"])
         links.append(zapsign.link_do_signatario(doc2, nome))
 
-    pag = "à vista" if c["forma_pagamento"] == "avista" else f"{c['parcelas']}x"
+    pag = ("à vista" if c["forma_pagamento"] == "avista" else
+           f"entrada + {c['parcelas']}x" if plano["entrada_pct"] else f"{c['parcelas']}x")
     a.update(status="enviado", enviado=time.time(), docs=docs, links=links, nome=nome, pagamento=pag,
              vencimento=venc)
     _salvar(token, a)
@@ -252,7 +257,7 @@ async def verificar_assinaturas() -> int:
             _salvar(token, a)
             lead = db.get_lead(a["cid"])
             inicial = ((lead.get("proposta") or {}).get("inicial") or {}).get("valor_fmt") \
-                or honorarios._brl(honorarios.valores(lead.get("honorarios"))[0])
+                or honorarios._brl(honorarios.plano(None, lead.get("honorarios"))["fixo"])
             await agent._avisar_advogado(ctx, "CONTRATO ASSINADO - emitir a cobrança",
                                          f"{a['nome']}\nHonorário inicial: {inicial} ({a['pagamento']}), "
                                          f"1º vencimento {a['vencimento']}.")
@@ -309,8 +314,9 @@ def pagina_aprovacao(token: str, f: dict | None = None, erros: list[str] | None 
         return pagina_aviso("Link substituído", "Chegou um link mais novo para este cliente no seu WhatsApp. "
                                                 "Use o mais recente.")
     hon = db.get_lead(a["cid"]).get("honorarios")
-    fixo, max_parc, pct = honorarios.valores(hon)
     f = f or valores_iniciais(a["cid"])
+    p = honorarios.plano(_brl_para_float(f.get("valor_divida") or ""), hon)
+    max_parc = p["parcelas"]
     e = (lambda k: html.escape(str(f.get(k) or ""), quote=True))
     campos = "".join(f"<label for='{k}'>{html.escape(r)}</label><input id='{k}' name='{k}' value='{e(k)}'>"
                      for k, r in CAMPOS)
@@ -320,6 +326,11 @@ def pagina_aprovacao(token: str, f: dict | None = None, erros: list[str] | None 
     erro = "".join(f"<div class='erro'>{html.escape(x)}</div>" for x in erros or [])
     sem_zap = "" if zapsign.configurado() else \
         "<div class='erro'>ZapSign ainda não configurado (ZAPSIGN_API_TOKEN no Railway).</div>"
+    parcelas_campo = (f"<div><label>Parcelado</label><p class='dica'>{p['entrada_pct']:g}% de entrada + "
+                      f"{max_parc} parcelas</p><input type='hidden' name='parcelas' value='{max_parc}'></div>"
+                      if p["entrada_pct"] else
+                      f"<div><label for='parcelas'>Parcelas (até {max_parc})</label><input id='parcelas' "
+                      f"name='parcelas' inputmode='numeric' value='{e('parcelas')}'></div>")
     corpo = f"""<h1>Aprovar contrato</h1>
 <p>Confira os dados. Ao aprovar, o contrato (e a procuração, se houver processo), com o mesmo texto das minutas que
 você recebeu, sem o aviso de minuta, vão para o ZapSign e a Dani manda o link de assinatura ao cliente.</p>{sem_zap}{erro}
@@ -329,14 +340,14 @@ você recebeu, sem o aviso de minuta, vão para o ZapSign e a Dani manda o link 
 <label for='numero_processo'>Nº do processo (só defesa em execução)</label>
 <input id='numero_processo' name='numero_processo' value='{e('numero_processo')}'></div>
 <div class='card'>{campos}</div>
-<div class='card'><p class='dica'>Honorário inicial {honorarios._brl(fixo)} e êxito de {pct:g}%
-{'(valores que você validou para este caso)' if hon else '(padrão)'}.</p>
+<div class='card'><p class='dica'>Honorário inicial {html.escape(honorarios.texto_inicial(p))}; êxito de
+{p['exito_pct']:g}% {'(valores que você validou para este caso)' if hon else
+ '(padrão pela faixa da dívida; se mudar a dívida acima, o valor acompanha a faixa)'}.</p>
 <div class='linha'><div><label for='forma_pagamento'>Honorário inicial</label>
 <select id='forma_pagamento' name='forma_pagamento'><option value='parcelado'{sel('parcelado')}>Parcelado</option>
 <option value='avista'{sel('avista')}>À vista</option></select></div>
-<div><label for='parcelas'>Parcelas (até {max_parc})</label>
-<input id='parcelas' name='parcelas' inputmode='numeric' value='{e('parcelas')}'></div></div>
-<label for='vencimento'>Vencimento da 1ª parcela</label>
+{parcelas_campo}</div>
+<label for='vencimento'>Vencimento {'da entrada (ou à vista)' if p['entrada_pct'] else 'da 1ª parcela'}</label>
 <input id='vencimento' name='vencimento' type='date' value='{e('vencimento')}'></div>
 <button class='ok' type='submit'>Aprovar e enviar para assinatura</button></form>
 <form method='post' action='/aprovar/{html.escape(token)}/nao'>

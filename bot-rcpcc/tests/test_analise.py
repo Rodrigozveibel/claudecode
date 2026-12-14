@@ -94,7 +94,8 @@ def test_proposta_em_pdf_vai_uma_vez_e_nao_para_cliente(monkeypatch, tmp_path):
     assert r["proposta_pdf_enviada"] and "NÃO repita o PDF" in r["instrucao"]
     nome, pdf = log["lead"][0]
     texto = _texto(pdf)
-    assert nome == "proposta-joana.pdf" and "PROPOSTA DE HONORÁRIOS" in texto and "R$ 1.970,00" in texto
+    assert nome == "proposta-joana.pdf" and "PROPOSTA DE HONORÁRIOS" in texto and "R$ 2.470,00" in texto
+    assert "30% de entrada (R$ 741,00) + 5x de R$ 345,80" in texto and "30% sobre a economia" in texto
     assert "garantia de resultado" in texto
     asyncio.run(agent.executar_tool(ctx, "calcular_honorarios", {"valor_divida": 25_000}))
     assert len(log["lead"]) == 1  # não manda de novo na mesma hora
@@ -109,7 +110,8 @@ def test_contrato_tem_resumo_visual_law_e_verdana():
     blocos = documentos.contrato(c, "Banco Pan S.A.", 25_000, "15/01/2027", final=True)
     resumo = next(b for b in blocos if b.tipo == "resumo")
     linhas = dict(resumo.linhas)
-    assert "10x de R$ 197,00" in linhas["Honorários iniciais"] and "15/01/2027" in linhas["Honorários iniciais"]
+    assert "entrada de R$ 741,00 + 5x de R$ 345,80" in linhas["Honorários iniciais"]
+    assert "15/01/2027" in linhas["Honorários iniciais"]
     assert "Banco Pan S.A.:" in linhas["O que fazemos"]
     assert "garantir resultado" in linhas["Resultado"]
     pdf = documentos.render_pdf(blocos)
@@ -156,7 +158,7 @@ def test_procuracao_e_laudo_so_quando_ha_processo(monkeypatch, tmp_path):
     c = " ".join(b.texto for b in documentos.contrato({"nome_completo": "M", "forma_pagamento": "parcelado",
                                                        "parcelas": 10}, "Banco X", 25000, "31/01/2027", True,
                                                       "extrajudicial"))
-    assert "NEGOCIAÇÃO EXTRAJUDICIAL" in c and "da última em 31/10/2027" in c and "custas judiciais" not in c
+    assert "NEGOCIAÇÃO EXTRAJUDICIAL" in c and "da primeira em 28/02/2027 e o da última em 30/06/2027" in c and "custas judiciais" not in c
     assert "1% (um por cento) ao mês" in c and "IGP-M" in c
 
 
