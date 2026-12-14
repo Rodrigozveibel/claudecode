@@ -270,6 +270,9 @@ invente dado.
 chame ler_conversa para aproveitar dados que ele já mandou (nome completo, CPF, RG, endereço, e-mail, fotos de \
 documentos) e use banco, dívida e resumo que a busca trouxe. Só peça o telefone se a busca não achar ninguém.
 - Na preparar_contrato, mande o contact_id que veio da busca (a Dani escreve na mesma conversa do cliente).
+- Se o advogado (ou a equipe) escrever ao cliente depois da ordem, a Dani sai da conversa. Para ela voltar a pegar \
+os dados SEM escrever de novo ao cliente ("Dani, volta a cuidar do Fulano", "pode pegar os dados dele"), chame \
+preparar_contrato com o contact_id e so_corrigir=true.
 - Tipo de serviço: revisional (processar o banco), defesa_execucao (o banco já cobra na Justiça), extrajudicial \
 (só negociação). Se ele não disser, use revisional e avise na resposta.
 - Honorários: se ele disser valores, passe. Sem valores, vale o padrão pela faixa da dívida \

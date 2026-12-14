@@ -226,6 +226,11 @@ def test_contrato_na_mesma_conversa_e_dani_responde_mesmo_com_chamado_do_advogad
     assert lead["contratante"]["email"] == "f@exemplo.com" and lead["honorarios"]["parcelas"] == 10
     assert lead["proposta"]["inicial"]["texto"] == "R$ 1.970,00 à vista ou em até 10x de R$ 197,00"
     assert not asyncio.run(comandos._preparar({"nome": "Fulano", "so_corrigir": True}))["ok"]
+    # o advogado escreveu ao cliente (Dani saiu); "volta a cuidar dele" devolve a coleta sem escrever ao cliente
+    db.salvar_conversa("cliE", status="humano", pausado_ate=9e12)
+    asyncio.run(comandos._preparar({"contact_id": "cliE", "nome": "Gervásio Exemplo Fictício", "so_corrigir": True}))
+    conv = db.get_conversa("cliE")
+    assert conv["status"] == "coleta_dados" and conv["pausado_ate"] == 0 and len(log["contato"]) == 1
 
 
 def test_contato_de_outro_numero_do_digisac_recebe_pelo_whatsapp_do_escritorio(monkeypatch, tmp_path):
