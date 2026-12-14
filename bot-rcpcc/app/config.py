@@ -1,5 +1,7 @@
 from functools import lru_cache
-from pydantic import AliasChoices, Field
+import re
+
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -32,6 +34,13 @@ class Settings(BaseSettings):
 
     # aceita também GROK_API_KEY (erro comum de digitação: Groq com Q é o serviço de transcrição)
     groq_api_key: str = Field("", validation_alias=AliasChoices("groq_api_key", "grok_api_key"))
+
+    @field_validator("groq_api_key")
+    @classmethod
+    def _so_a_chave_groq(cls, v: str) -> str:
+        """Se colaram o exemplo inteiro da Groq (curl ... Bearer gsk_...), fica só a chave."""
+        m = re.search(r"gsk_[A-Za-z0-9]+", v or "")
+        return m.group(0) if m else (v or "").strip()
     elevenlabs_api_key: str = ""
     elevenlabs_voice_id: str = ""
 

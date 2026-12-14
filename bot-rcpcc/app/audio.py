@@ -6,12 +6,19 @@ de áudio). A voz usa ElevenLabs, que tem o português mais natural do mercado h
 from __future__ import annotations
 
 import logging
+import re
 
 import httpx
 
 from .config import settings
 
 log = logging.getLogger("audio")
+
+
+def _sem_segredo(texto: object) -> str:
+    """Nunca devolve nem registra a chave em mensagens de erro."""
+    t = re.sub(r"gsk_[A-Za-z0-9]+", "gsk_***", str(texto))
+    return re.sub(r"(?i)bearer\s+\S+", "Bearer ***", t)[:300]
 
 
 async def _groq(audio: bytes, mimetype: str) -> httpx.Response:
@@ -34,10 +41,10 @@ async def transcrever(audio: bytes, mimetype: str) -> str | None:
     try:
         r = await _groq(audio, mimetype)
     except httpx.HTTPError as e:
-        log.error("Transcrição falhou (rede): %s", e)
+        log.error("Transcrição falhou (rede): %s", _sem_segredo(e))
         return None
     if r.status_code != 200:
-        log.error("Transcrição falhou: %s %s", r.status_code, r.text[:300])
+        log.error("Transcrição falhou: %s %s", r.status_code, _sem_segredo(r.text))
         return None
     return r.text.strip()
 
@@ -61,12 +68,12 @@ async def diagnostico(audio_real: tuple[bytes, str] | None = None) -> dict:
     try:
         r = await _groq(dados, mime)
     except httpx.HTTPError as e:
-        return {"ok": False, "problema": f"Não consegui falar com a Groq: {e}"}
+        return {"ok": False, "problema": f"Não consegui falar com a Groq: {_sem_segredo(e)}"}
     if r.status_code == 401:
         return {"ok": False, "problema": "A Groq recusou a chave (inválida ou apagada). Gere outra em "
                                          "console.groq.com e troque GROQ_API_KEY no Railway."}
     if r.status_code != 200:
-        return {"ok": False, "problema": f"A Groq respondeu HTTP {r.status_code}: {r.text[:300]}"}
+        return {"ok": False, "problema": f"A Groq respondeu HTTP {r.status_code}: {_sem_segredo(r.text)}"}
     return {"ok": True, "transcricao": r.text.strip()[:500]}
 
 

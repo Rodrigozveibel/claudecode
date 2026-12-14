@@ -67,3 +67,16 @@ def test_aceita_o_nome_grok_e_identifica_o_tipo_da_chave(monkeypatch, tmp_path):
     r = TestClient(main.app).get("/teste-audio?secret=x").json()
     assert r["variaveis_parecidas"] == {"GROK_API_KEY": "vazia", "OUTRA": "chave do Grok/xAI (xai-): serviço errado, não transcreve áudio"}
     assert "xai-123" not in str(r)
+
+
+def test_exemplo_colado_inteiro_vira_so_a_chave_e_erro_nao_mostra_chave(monkeypatch, tmp_path):
+    colado = ('curl https://api.groq.com/openai/v1/chat/completions -s \\\n-H "Content-Type: application/json" \\\n'
+              '-H "Authorization: Bearer gsk_ABC123def" \\\n-d \'{"model": "x"}\'')
+    _cfg(monkeypatch, tmp_path, GROK_API_KEY=colado)
+    assert config.settings().groq_api_key == "gsk_ABC123def"
+
+    async def quebra(dados, mime):
+        raise httpx.ConnectError("Illegal header value b'Bearer gsk_ABC123def'")
+    monkeypatch.setattr(audio, "_groq", quebra)
+    r = asyncio.run(audio.diagnostico())
+    assert r["ok"] is False and "ABC123def" not in r["problema"] and "***" in r["problema"]
