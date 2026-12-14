@@ -517,21 +517,44 @@ def _assinatura_cliente(c: dict, papel: str) -> str:
     nome = _v(c.get("nome_completo")).upper()
     rep = representante(c)
     if not rep:
-        return f"**{papel}**<br/>{nome}"
-    return (f"**{papel}**<br/>{nome}<br/>representado(a) por {REPRESENTANTES[rep['tipo']][1]} "
-            f"{_v(rep.get('nome_completo')).upper()}")
+        return f"**{nome}**<br/>{papel.capitalize()}"
+    return (f"**{nome}**<br/>representado(a) por {REPRESENTANTES[rep['tipo']][1]} "
+            f"{_v(rep.get('nome_completo')).upper()}<br/>{papel.capitalize()}")
+
+
+def _assinatura_escritorio() -> str:
+    s = settings()
+    return (f"**{s.escritorio_razao_social}**<br/>OAB/SP {_v(s.escritorio_registro_oab)} — por "
+            f"{s.advogado_nome_completo.title().replace(' De ', ' de ').replace(' Da ', ' da ')}, "
+            f"{s.advogado_oab}<br/>Contratado")
+
+
+def _endereco_escritorio() -> str:
+    s = settings()
+    return f"{_v(s.escritorio_endereco)}, {_v(s.escritorio_cidade)}" + (f", CEP {s.escritorio_cep}"
+                                                                        if s.escritorio_cep else "")
 
 
 def _sociedade() -> str:
     s = settings()
-    return (f"**{s.escritorio_razao_social}**, sociedade de advogados inscrita na OAB/SP sob o nº "
-            f"{_v(s.escritorio_registro_oab)} e no CNPJ sob o nº {_v(s.escritorio_cnpj)}, com sede na "
-            f"{_v(s.escritorio_endereco)}, em {_v(s.escritorio_cidade)}")
+    return (f"**{s.escritorio_razao_social}**, inscrita na OAB/SP sob o nº {_v(s.escritorio_registro_oab)} e no "
+            f"CNPJ sob o nº {_v(s.escritorio_cnpj)}, com sede na {_endereco_escritorio()}")
+
+
+def _inscricao_oab(oab: str) -> str:
+    """'OAB/SP 347.600' -> 'inscrito na OAB/SP sob o nº 347.600'."""
+    m = re.match(r"\s*(OAB/[A-Z]{2})\s*(?:n[ºo°.]*\s*)?([\d.]+)", oab or "")
+    return f"inscrito na {m.group(1)} sob o nº {m.group(2)}" if m else f"inscrito na {_v(oab)}"
 
 
 def _qualif_escritorio() -> str:
-    """Contratado do contrato de honorários: sempre o escritório, nunca a pessoa do advogado."""
-    return f"{_sociedade()}, neste ato representada na forma do seu contrato social"
+    """Contratado do contrato de honorários: sempre a sociedade, representada pelo sócio."""
+    s = settings()
+    cpf = f" e no CPF sob o nº {s.advogado_cpf}" if s.advogado_cpf else ""
+    return (f"**{s.escritorio_razao_social}**, pessoa jurídica de direito privado, registrada na OAB/SP sob o nº "
+            f"{_v(s.escritorio_registro_oab)}, inscrita no CNPJ sob o nº {_v(s.escritorio_cnpj)}, com escritório na "
+            f"{_endereco_escritorio()}, neste ato representada por seu sócio **{s.advogado_nome_completo.upper()}**, "
+            f"{s.advogado_qualificacao}, advogado {_inscricao_oab(s.advogado_oab)}{cpf}")
 
 
 def advogados_procuracao() -> list[tuple[str, str]]:
@@ -600,11 +623,16 @@ def _ultimo_vencimento(vencimento: str | None, n: int) -> str:
 
 
 # ---------------------------------------------------------------- contrato (modelo do escritório)
+def _ordinal(i: int) -> str:
+    return f"{i}ª"
+
+
 def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento: str | None = None,
              final: bool = False, tipo: str | None = None, processo: str | None = None,
              hon: dict | None = None) -> list[Bloco]:
-    """Contrato de honorários no modelo do escritório. final=True: versão para assinatura (sem o aviso de minuta).
-    tipo: revisional | defesa_execucao | extrajudicial. hon: honorários validados pelo advogado para o caso."""
+    """Contrato de honorários no modelo do escritório ("Este contrato em 1 minuto" + cláusulas com "Em resumo").
+    final=True: versão para assinatura (sem o aviso de minuta). tipo: revisional | defesa_execucao | extrajudicial
+    (na extrajudicial sai tudo o que é de processo). hon: honorários validados pelo advogado para o caso."""
     s = settings()
     tipo = tipo if tipo in SERVICOS else "revisional"
     judicial = tem_processo(tipo)
@@ -612,168 +640,237 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
     fixo, pct = p["fixo"], p["exito_pct"]
     parcelado = c.get("forma_pagamento") == "parcelado"
     venc = (lambda k: _ultimo_vencimento(vencimento, k) if vencimento else PREENCHER)  # k-ésimo mês a partir do 1º
+    quadro: list[list[str]] = [["Parcela", "Vencimento", "Valor"]]
     if parcelado and p["entrada_pct"]:  # entrada + saldo em parcelas (padrão do escritório)
         pc = honorarios.parcelamento(p)
         n, e, par = pc["n"], pc["entrada"], pc["parcela"]
-        pagamento = (f"sendo {brl(e)} ({extenso_reais(e)}) a título de entrada, com vencimento em {_v(vencimento)}, "
-                     f"e o saldo em {n} ({_ate_mil(n)}) parcelas iguais, mensais e sucessivas de {brl(par)} "
-                     f"({extenso_reais(par)}), sendo o vencimento da primeira em {venc(2)} e o da última em "
-                     f"{venc(n + 1)}")
-        valor_ini = f"{brl(fixo)}: entrada de {brl(e)} + {n}x de {brl(par)}"
-        if vencimento:
-            valor_ini += f" (entrada em {vencimento})"
-    elif parcelado and (c.get("parcelas") or 0) > 1:  # validação antiga, sem entrada: parcelas iguais
+        pagamento = (f"à vista ou parcelados, sendo {brl(e)} ({extenso_reais(e)}) a título de entrada, com "
+                     f"vencimento em {_v(vencimento)}, e o saldo em {n} ({_ate_mil(n)}) parcelas iguais, mensais e "
+                     f"sucessivas de {brl(par)} ({extenso_reais(par)}), sendo o vencimento da primeira em {venc(2)} e "
+                     f"o da última em {venc(n + 1)}, conforme o quadro abaixo")
+        comecar = (f"{brl(fixo)}: entrada de {brl(e)} + {n} parcelas de {brl(par)}"
+                   + (f", a entrada em {vencimento}" if vencimento else ""))
+        resumo_ini = f"{brl(fixo)} para começar ({brl(e)} de entrada + {n}x de {brl(par)})"
+        quadro += [["Entrada", venc(1), brl(e)]] + [[_ordinal(i), venc(i + 1), brl(par)] for i in range(1, n + 1)]
+    elif parcelado and (c.get("parcelas") or 0) > 1:  # sem entrada: parcelas iguais
         n = int(c["parcelas"])
-        pagamento = (f"em {n} ({_ate_mil(n)}) parcelas iguais, mensais e sucessivas de {brl(fixo / n)} "
-                     f"({extenso_reais(round(fixo / n, 2))}), sendo o vencimento da primeira em {_v(vencimento)} e "
-                     f"o da última em {venc(n)}")
-        valor_ini = f"{brl(fixo)} em {n}x de {brl(fixo / n)}" + (f" (1ª parcela em {vencimento})" if vencimento else "")
+        par = round(fixo / n, 2)
+        pagamento = (f"à vista ou em até {n} ({_ate_mil(n)}) parcelas iguais, mensais e sucessivas de {brl(par)} "
+                     f"({extenso_reais(par)}), sendo o vencimento da primeira em {_v(vencimento)} e o da última em "
+                     f"{venc(n)}, conforme o quadro abaixo")
+        comecar = f"{brl(fixo)}, em até {n} parcelas de {brl(par)}" + (f", a primeira em {vencimento}"
+                                                                       if vencimento else "")
+        resumo_ini = f"{brl(fixo)} para começar, em até {n} vezes"
+        quadro += [[_ordinal(i), venc(i), brl(par)] for i in range(1, n + 1)]
     else:
         pagamento = f"à vista, com vencimento em {_v(vencimento)}"
-        valor_ini = f"{brl(fixo)} à vista" + (f" (vencimento em {vencimento})" if vencimento else "")
+        comecar = f"{brl(fixo)} à vista" + (f", em {vencimento}" if vencimento else "")
+        resumo_ini = f"{brl(fixo)} para começar, à vista"
+        quadro += [["Única", venc(1), brl(fixo)]]
+    quadro.append(["Total", "", brl(fixo)])
     cidade = _v(s.escritorio_cidade)
     banco_txt, banco_up = _v(banco), _v(banco).upper()
     proc_txt = f", processo nº {processo}" if processo else ""
+    divida_txt = f"{brl(valor_divida)} ({extenso_reais(valor_divida) if valor_divida else PREENCHER})"
+    rep = representante(c)
+    quem = _v(c.get("nome_completo")) + (f", representado(a) por {REPRESENTANTES[rep['tipo']][0]} "
+                                         f"{_v(rep.get('nome_completo'))}" if rep else "")
 
     if tipo == "defesa_execucao":
-        o_que = f"Sua defesa na ação de execução movida por {banco_txt}, com acompanhamento do processo."
-        objeto = (f"**Cláusula 1ª.** O presente contrato tem como objeto a prestação de serviços advocatícios "
-                  f"visando à **DEFESA DO CONTRATANTE NA AÇÃO DE EXECUÇÃO** movida por **{banco_up}**{proc_txt}"
-                  + ("." if proc_txt else _ponto(banco_up)))
-        unico = ("**Parágrafo único.** O objeto específico desta prestação de serviços é apresentar a defesa cabível, "
-                 "acompanhar a parte contratante em eventual audiência designada pelo juiz da causa e proceder ao "
-                 "acompanhamento do processo.")
+        para_que = f"Defender você na ação de execução movida por {banco_txt}{proc_txt}, até o fim do processo"
+        passos = [("Assinatura", "do contrato e da procuração."),
+                  ("Análise", "do processo, do contrato e do cálculo do banco."),
+                  ("Defesa", "no processo, dentro do prazo (embargos à execução ou a medida cabível)."),
+                  ("Audiências, decisões e recursos.", "Acordos são avaliados em conjunto com você."),
+                  ("Final:", f"apuramos a economia e cobramos os {pct:g}% sobre ela.")]
+        obj_resumo = (f"o escritório vai defender você na execução movida por {banco_txt} e acompanhar o processo até "
+                      "o fim, em 1ª e 2ª instâncias.")
+        objeto = [f"**1.1.** O CONTRATADO prestará ao CONTRATANTE serviços advocatícios para a **DEFESA DO "
+                  f"CONTRATANTE NA AÇÃO DE EXECUÇÃO** movida por **{banco_up}**{proc_txt}, apresentando a defesa "
+                  "cabível (embargos à execução ou outra medida adequada) e acompanhando o processo até o fim."]
     elif tipo == "extrajudicial":
-        o_que = f"Negociação da sua dívida com {banco_txt}, sem processo judicial."
-        objeto = (f"**Cláusula 1ª.** O presente contrato tem como objeto a prestação de serviços advocatícios de "
-                  f"assessoria jurídica para a **NEGOCIAÇÃO EXTRAJUDICIAL** da dívida do CONTRATANTE perante "
-                  f"**{banco_up}**, sem o ajuizamento de ação judicial.")
-        unico = ("**Parágrafo único.** O objeto específico desta prestação de serviços é analisar o contrato e a "
-                 "dívida, apresentar proposta e conduzir a negociação com a instituição financeira. Eventual ação "
-                 "judicial não está incluída neste contrato e, se necessária, será contratada à parte.")
+        para_que = f"Negociar a sua dívida com {banco_txt}, sem processo judicial, para reduzir o valor"
+        passos = [("Assinatura", "do contrato e da procuração."),
+                  ("Análise", "do contrato e cálculo do valor justo da dívida."),
+                  ("Negociação", f"com {banco_txt}: contato, propostas e contrapropostas."),
+                  ("Acordo.", "Toda proposta é avaliada em conjunto com você antes de ser aceita."),
+                  ("Final:", f"com o acordo assinado, apuramos a economia e cobramos os {pct:g}% sobre ela.")]
+        obj_resumo = (f"o escritório vai negociar a sua dívida com {banco_txt}, sem processo. Se for preciso entrar "
+                      "na Justiça, isso é outro contrato.")
+        objeto = [f"**1.1.** O CONTRATADO prestará ao CONTRATANTE serviços de assessoria jurídica para a "
+                  f"**NEGOCIAÇÃO EXTRAJUDICIAL** da dívida do CONTRATANTE perante **{banco_up}**, sem o ajuizamento de "
+                  "ação judicial, compreendendo a análise do contrato e do débito, o cálculo do valor devido, o "
+                  "contato e a negociação com a instituição financeira e o acompanhamento até a formalização do "
+                  "acordo."]
     else:
-        o_que = f"Ação revisional do seu contrato com {banco_txt}: ajuizamento, audiências e acompanhamento do processo."
-        objeto = (f"**Cláusula 1ª.** O presente contrato tem como objeto a prestação de serviços advocatícios visando "
-                  f"à propositura de **AÇÃO REVISIONAL DE CONTRATO** a ser movida em desfavor de **{banco_up}**"
-                  + _ponto(banco_up))
-        unico = ("**Parágrafo único.** O objeto específico desta prestação de serviços é ajuizar a demanda, acompanhar "
-                 "a parte contratante em eventual audiência designada pelo juiz da causa e proceder ao "
-                 "acompanhamento do processo.")
+        para_que = (f"Entrar com a ação revisional do seu contrato com {banco_txt} e buscar a redução da dívida "
+                    "(juros e cobranças abusivas)")
+        passos = [("Assinatura", "do contrato e da procuração."),
+                  ("Preparação:", "análise do contrato e cálculo dos juros."),
+                  ("Ajuizamento", "da ação revisional na Comarca competente."),
+                  ("Defesa do banco, audiências e sentença.", "Acordos são avaliados em conjunto com você."),
+                  ("Final:", f"apuramos a economia e cobramos os {pct:g}% sobre ela.")]
+        obj_resumo = (f"o escritório vai propor e acompanhar a ação revisional do seu contrato com {banco_txt} até o "
+                      "fim, em 1ª e 2ª instâncias.")
+        objeto = [f"**1.1.** O CONTRATADO prestará ao CONTRATANTE serviços advocatícios para propor e acompanhar, "
+                  f"até o fim, **AÇÃO REVISIONAL DE CONTRATO BANCÁRIO** em face de **{banco_up}**, para revisar os "
+                  "juros e os encargos cobrados e reduzir a dívida do CONTRATANTE."]
+    objeto.append(f"**1.2.** Nesta data, o valor nominal da dívida do CONTRATANTE perante a instituição financeira "
+                  f"corresponde a **{divida_txt}**, que é a base de cálculo dos honorários de êxito (cláusula 2).")
     if judicial:
-        atos = ("DOS ATOS PROCESSUAIS", "**Cláusula 3ª.** A gestão do processo correrá por conta e responsabilidade "
-                "do CONTRATADO, podendo, se necessário, substabelecer os poderes que lhe foram conferidos pelo "
-                "CONTRATANTE a outro advogado.")
-        despesas = ("**Cláusula 4ª.** Caberá ao CONTRATANTE, se necessário, o pagamento das custas judiciais, em caso "
-                    "de indeferimento do benefício da gratuidade da justiça.")
-        custas = ("Custas do processo", "Pedimos a justiça gratuita. Você só paga custas se o pedido for negado.")
-        acordo = "havendo acordo entre as partes litigantes ou sentença"
-        quitacao = "por acordo ou liquidação de sentença"
-        momento = "na data da celebração do acordo ou do trânsito em julgado"
+        objeto += ["**1.3.** Os serviços abrangem a atuação em 1ª e 2ª instâncias, incluindo audiências, recursos, "
+                   "cumprimento de sentença e eventual acordo judicial ou extrajudicial sobre o mesmo objeto.",
+                   "**1.4.** Não estão incluídos recursos aos tribunais superiores (STJ e STF), ações autônomas ou "
+                   "outros processos que não decorram diretamente deste objeto, que dependerão de novo ajuste."]
+        despesas = "Pedimos a justiça gratuita. Se for negada, custas, perícias e diligências ficam por sua conta"
+        sem_resultado = ("Se o processo não der resultado", "Não há honorário de êxito; os honorários iniciais não "
+                                                            "são devolvidos")
+        por_meio = "por sentença, acordo ou qualquer outra forma de solução"
+        devidos = ("na data da celebração do acordo ou do trânsito em julgado da decisão que definir o valor devido, "
+                   "e poderão ser parcelados mediante ajuste entre as partes. Havendo levantamento de valores em favor "
+                   "do CONTRATANTE, ele autoriza a retenção ou o destaque do percentual devido ao CONTRATADO, nos "
+                   "termos do art. 22, § 4º, da Lei nº 8.906/94")
+        nao_devolve = "da ação e não serão devolvidos em caso de improcedência, desistência ou revogação do mandato"
+        procuracao_txt = "procuração *ad judicia et extra*"
+        custas = ("**4.3.** Custas processuais, taxas, perícias, diligências, cópias e demais despesas do processo "
+                  "correm por conta do CONTRATANTE e não estão incluídas nos honorários. O CONTRATADO pedirá a "
+                  "gratuidade da justiça; se deferida, o CONTRATANTE fica dispensado dessas despesas enquanto durar o "
+                  "benefício. Gastos fora das despesas operacionais do escritório dependerão de autorização prévia do "
+                  "CONTRATANTE, por escrito.")
+        profissionais = "peritos, assistentes técnicos, avaliadores"
+        resultado = "dependem da decisão judicial e do tempo do processo"
+        compartilha = "o Poder Judiciário, a parte contrária e terceiros indispensáveis ao serviço"
     else:
-        atos = ("DA CONDUÇÃO DO SERVIÇO", "**Cláusula 3ª.** A condução da negociação correrá por conta e "
-                "responsabilidade do CONTRATADO, que poderá, se necessário, contar com outros advogados.")
-        despesas = ("**Cláusula 4ª.** Caberá ao CONTRATANTE o pagamento de eventuais despesas extrajudiciais, como "
-                    "custas de cartório e de notificação, se necessárias.")
-        custas = ("Despesas", "Só eventuais custos de cartório ou notificação, se forem necessários.")
-        acordo = "havendo acordo com a instituição financeira"
-        quitacao = "por acordo"
-        momento = "na data da celebração do acordo"
+        objeto.append("**1.3.** Não estão incluídos o ajuizamento de ação judicial, a defesa em processo judicial ou "
+                      "qualquer outro serviço que não decorra diretamente deste objeto, que dependerão de novo ajuste.")
+        despesas = "Só eventuais custos de cartório, certidões ou notificações, se forem necessários"
+        sem_resultado = ("Se não houver acordo", "Não há honorário de êxito; os honorários iniciais não são "
+                                                 "devolvidos")
+        por_meio = "por acordo com a instituição financeira ou qualquer outra forma de solução"
+        devidos = "na data da celebração do acordo e poderão ser parcelados mediante ajuste entre as partes"
+        nao_devolve = ("da negociação e não serão devolvidos se a instituição financeira não aceitar acordo, nem em "
+                       "caso de desistência ou revogação do mandato")
+        procuracao_txt = "procuração"
+        custas = ("**4.3.** Eventuais despesas com cartórios, certidões, notificações, correspondências e cópias "
+                  "correm por conta do CONTRATANTE e não estão incluídas nos honorários. Gastos fora das despesas "
+                  "operacionais do escritório dependerão de autorização prévia do CONTRATANTE, por escrito.")
+        profissionais = "contadores, avaliadores"
+        resultado = "dependem da negociação com a instituição financeira"
+        compartilha = "a instituição financeira credora e terceiros indispensáveis ao serviço"
+    exito_resumo = f"{pct:g}% da economia gerada: a dívida de hoje ({brl(valor_divida)}) menos o que você pagar no final"
+    sucumbencia = (" Os honorários que o juiz mandar o banco pagar ficam com o escritório e não saem do seu dinheiro."
+                   if judicial else "")
 
     blocos = [
         Bloco("aviso", "MINUTA GERADA AUTOMATICAMENTE - REVISAR ANTES DE ENVIAR PARA ASSINATURA"),
-        Bloco("titulo", "CONTRATO DE PRESTAÇÃO DE SERVIÇOS ADVOCATÍCIOS"),
-        Bloco("resumo", "RESUMO DO CONTRATO", [
-            ["O que fazemos", o_que],
-            ["Honorários iniciais", valor_ini],
-            ["Honorários de êxito", f"{pct:g}% sobre a economia obtida: a dívida de hoje ({brl(valor_divida)}) "
-                                    "menos o valor pago ao final. Sem economia, não há êxito."],
-            list(custas),
-            ["Acordo direto", "Se você fizer acordo com o banco ou desistir, os honorários continuam devidos."],
-            ["Atraso", "Multa de 10%, juros de 1% ao mês e correção pelo IGP-M."],
-            ["Cancelamento", "Por escrito, com 30 dias de aviso. Os valores combinados continuam devidos."],
-            ["Resultado", "O advogado trabalha com toda a diligência, mas nenhum advogado pode garantir resultado."],
+        Bloco("titulo", "CONTRATO DE PRESTAÇÃO DE SERVIÇOS ADVOCATÍCIOS E HONORÁRIOS"),
+        Bloco("resumo", "ESTE CONTRATO EM 1 MINUTO", [
+            ["Quem contrata", quem],
+            ["Quem presta o serviço", s.escritorio_razao_social.title().replace(" De ", " de ")],
+            ["Para quê", para_que],
+            ["Quanto custa para começar", comecar],
+            ["Quanto custa no final", exito_resumo],
+            list(sem_resultado),
+            ["Despesas" + (" do processo" if judicial else ""), despesas],
+            ["Assinatura", "Eletrônica, pelo ZapSign"],
         ]),
-        Bloco("pequeno", "Este resumo facilita a leitura. Em caso de dúvida, valem as cláusulas abaixo."),
+        Bloco("subtitulo", "Como o caso vai andar"),
+        Bloco("passos", "", passos),
+        Bloco("pequeno", "Este resumo serve para facilitar a leitura. Em caso de dúvida, valem as cláusulas abaixo."),
+        Bloco("subtitulo", "Partes"),
         Bloco("texto", f"**CONTRATANTE:** {_qualif_cliente(c)}."),
         Bloco("texto", f"**CONTRATADO:** {_qualif_escritorio()}."),
-        Bloco("texto", "As partes acima identificadas têm, entre si, justo e acertado o presente Contrato de "
-                       "Honorários Advocatícios, que se regerá pelas cláusulas e pelas condições a seguir descritas."),
-        Bloco("subtitulo", "DO OBJETO DO CONTRATO"),
-        Bloco("texto", objeto),
-        Bloco("texto", unico),
-        Bloco("subtitulo", "DAS ATIVIDADES"),
-        Bloco("texto", "**Cláusula 2ª.** O CONTRATADO deverá praticar todos os atos relacionados ao exercício da "
-                       "advocacia, obrigações tipicamente de meio, particularmente aqueles constantes no Estatuto da "
-                       "Ordem dos Advogados do Brasil, assim como o que for especificado na outorga da procuração, "
-                       "com a diligência habitual que se presume da atuação profissional."),
-        Bloco("subtitulo", atos[0]),
-        Bloco("texto", atos[1]),
-        Bloco("subtitulo", "DAS DESPESAS"),
-        Bloco("texto", despesas),
-        Bloco("subtitulo", "DOS HONORÁRIOS"),
-        Bloco("texto", f"**Cláusula 5ª.** O CONTRATANTE, como contraprestação aos serviços jurídicos prestados, "
-                       f"pagará ao CONTRATADO o valor de **{brl(fixo)} ({extenso_reais(fixo)})**, {pagamento}."),
-        Bloco("texto", "**Subcláusula 1ª.** O pagamento dos valores ajustados nesta cláusula será feito por boleto "
-                       "bancário, PIX ou cartão de crédito, conforme cobrança emitida pelo CONTRATADO."),
-        Bloco("texto", f"**Subcláusula 2ª.** Consigna-se que, nesta data, o valor nominal da dívida do CONTRATANTE "
-                       f"perante o banco adverso corresponde a **{brl(valor_divida)}** "
-                       f"({extenso_reais(valor_divida) if valor_divida else PREENCHER})."),
-        Bloco("texto", f"**Subcláusula 3ª.** Ao final, {acordo}, caberá ainda ao CONTRATANTE o pagamento de "
-                       f"**{pct:g}% ({_ate_mil(int(pct))} por cento)** sobre a vantagem auferida, que será medida pela "
-                       f"subtração do valor nominal da dívida (indicado na Subcláusula 2ª) pelo valor efetivamente pago "
-                       f"para a quitação da dívida, {quitacao}. Estes honorários são devidos {momento} e poderão ser "
-                       f"parcelados mediante ajuste entre as partes."),
-        Bloco("texto", "**Cláusula 6ª.** Os honorários de sucumbência pertencem ao CONTRATADO e não se confundem com "
-                       "os honorários contratuais aqui tratados."),
-        Bloco("texto", "**Parágrafo único.** Caso haja morte ou incapacidade civil do CONTRATADO, seus sucessores ou "
-                       "representante legal receberão os honorários na proporção do trabalho realizado."),
-        Bloco("texto", "**Cláusula 7ª.** Havendo acordo entre o CONTRATANTE e a parte contrária ou desistência pelo "
-                       "CONTRATANTE, este fato não prejudicará o recebimento de todos os honorários contratados e da "
-                       "sucumbência, se houver, pelo CONTRATADO."),
-        Bloco("texto", "**Cláusula 8ª.** As partes estabelecem que o atraso no pagamento dos honorários ensejará multa "
-                       "de 10% (dez por cento) sobre o valor devido, juros de mora de 1% (um por cento) ao mês e "
-                       "atualização monetária pelo IGP-M."),
-        Bloco("texto", "**Parágrafo primeiro.** Caso a mora seja superior a 30 (trinta) dias, é facultado ao "
-                       "CONTRATADO rescindir este contrato de pleno direito, independentemente de qualquer medida "
-                       "judicial ou extrajudicial, considerando-se vencidas as demais obrigações vincendas, que serão "
-                       "exigidas de imediato."),
-        Bloco("texto", "**Parágrafo segundo.** Havendo a necessidade de propor-se ação judicial para cobrança dos "
-                       "honorários aqui estabelecidos, o valor principal será atualizado monetariamente pelo IGP-M, com "
-                       "acréscimo de juros de 1% ao mês, multa de 10% sobre o valor a ser executado e honorários "
-                       "advocatícios de 20% sobre o valor cobrado naquela demanda."),
-        Bloco("subtitulo", "DA VIGÊNCIA E DA RESCISÃO"),
-        Bloco("texto", "**Cláusula 9ª.** Este contrato tem vigência até o adimplemento das obrigações ajustadas e pode "
-                       "ser rescindido a qualquer tempo por qualquer das partes, mediante aviso prévio de 30 (trinta) "
-                       "dias, por escrito e com comprovante de entrega."),
-        Bloco("texto", "**Subcláusula 1ª.** Na hipótese de rescisão antecipada pelo CONTRATANTE, este deverá pagar "
-                       "todos os valores pactuados neste contrato, bem como, para os valores pro êxito, um percentual "
-                       "correspondente à parcela do serviço que foi executada pelo CONTRATADO, nunca inferior a 50% "
-                       "(cinquenta por cento) do total. Em nenhum caso os valores já recebidos pelo CONTRATADO serão "
-                       "devolvidos ao CONTRATANTE."),
-        Bloco("texto", "**Subcláusula 2ª.** Na hipótese de rescisão antecipada pelo CONTRATADO, haverá cobrança de "
-                       "honorários proporcionais aos serviços prestados."),
-        Bloco("subtitulo", "DA RESPONSABILIDADE"),
-        Bloco("texto", "**Cláusula 10ª.** O CONTRATADO não será responsabilizado por quaisquer danos que sobrevierem "
-                       "das demandas que patrocinar, cabendo-lhe tão somente o emprego diligente de seus "
-                       "conhecimentos, meios e técnicas para a defesa dos interesses do CONTRATANTE, **inexistindo "
-                       "qualquer garantia de resultado**."),
-        Bloco("texto", "**Cláusula 11ª.** O CONTRATADO não será responsabilizado caso resultem danos por não tomar "
-                       "conhecimento de informações e documentos substanciais para a sua atividade ou em decorrência "
-                       "da impossibilidade de contato com o CONTRATANTE, que deverá manter atualizadas quaisquer "
-                       "informações relevantes para a demanda, bem como as informações cadastrais fornecidas."),
-        Bloco("texto", "**Cláusula 12ª.** É obrigação do CONTRATANTE, sempre que solicitado, entregar, fornecer ou "
-                       "disponibilizar ao CONTRATADO todos os documentos necessários, provas, informações e subsídios, "
-                       "em tempo hábil, para que este possa cumprir o objeto do presente contrato. Qualquer omissão ou "
-                       "negligência por parte do CONTRATANTE será de sua inteira responsabilidade, caso advenha algum "
-                       "prejuízo a seus interesses."),
-        Bloco("subtitulo", "DO FORO"),
-        Bloco("texto", f"**Cláusula 13ª.** Para dirimir quaisquer controvérsias oriundas deste contrato, as partes "
-                       f"elegem o foro da comarca de {cidade}."),
-        Bloco("texto", "Por estarem assim justos e contratados, firmam o presente instrumento, inclusive por meio "
-                       "de assinatura eletrônica, nos termos do art. 10, § 2º, da MP 2.200-2/2001."),
+        Bloco("texto", "As partes ajustam a prestação de serviços advocatícios nas cláusulas abaixo, regidas pela Lei "
+                       "nº 8.906/94 (Estatuto da Advocacia) e pelo Código de Ética e Disciplina da OAB."),
+        Bloco("subtitulo", "Cláusula 1 — Objeto"),
+        Bloco("destaque", f"**Em resumo:** {obj_resumo}"),
+        *[Bloco("texto", x) for x in objeto],
+        Bloco("subtitulo", "Cláusula 2 — Honorários"),
+        Bloco("destaque", f"**Em resumo:** {resumo_ini} e {pct:g}% da economia que você tiver no final. Sem "
+                          f"economia, não há êxito.{sucumbencia}"),
+        Bloco("texto", "**2.1.** Pelos serviços, o CONTRATANTE pagará ao CONTRATADO:"),
+        Bloco("texto", f"a) **Honorários iniciais de {brl(fixo)}** ({extenso_reais(fixo)}), {pagamento};"),
+        Bloco("texto", f"b) **Honorários de êxito de {pct:g}%** ({_ate_mil(int(pct))} por cento) sobre a economia "
+                       f"gerada ao CONTRATANTE, assim entendida a diferença entre o valor nominal da dívida indicado "
+                       f"na cláusula 1.2 e o valor efetivamente pago para quitá-la, {por_meio}. Sem economia, não há "
+                       "honorário de êxito."),
+        Bloco("tabela", "cabecalho,total", quadro),
+        Bloco("texto", f"**2.2.** Os honorários de êxito são devidos {devidos}."),
+        *([Bloco("texto", "**2.3.** Os honorários de sucumbência fixados pelo juízo pertencem exclusivamente ao "
+                          "CONTRATADO (art. 23 da Lei nº 8.906/94) e não se compensam com os honorários "
+                          "contratuais.")] if judicial else []),
+        Bloco("texto", f"**2.{4 if judicial else 3}.** Os honorários iniciais remuneram o trabalho de análise e "
+                       f"preparação {nao_devolve}."),
+        Bloco("texto", f"**2.{5 if judicial else 4}.** Os pagamentos serão feitos por boleto bancário, PIX ou cartão de "
+                       "crédito, conforme a cobrança emitida pelo CONTRATADO."),
+        Bloco("texto", f"**2.{6 if judicial else 5}.** No atraso de qualquer pagamento, incidirá multa de 10% (dez por "
+                       "cento), juros de 1% (um por cento) ao mês e correção monetária pelo IGP-M."),
+        Bloco("texto", f"**2.{7 if judicial else 6}.** A falta de pagamento de 2 (duas) parcelas consecutivas antecipa "
+                       f"o vencimento de todo o saldo, com os acréscimos da cláusula 2.{6 if judicial else 5}, podendo "
+                       "o CONTRATADO promover as medidas necessárias ao recebimento do crédito."),
+        Bloco("subtitulo", "Cláusula 3 — Obrigações do escritório"),
+        Bloco("destaque", "**Em resumo:** trabalhar com empenho, ética e sigilo, cuidar dos seus documentos e manter "
+                          "você informado. O escritório não pode garantir o resultado."),
+        Bloco("texto", "**3.1.** O CONTRATADO exercerá suas atividades com o máximo de empenho, técnica, boa-fé, "
+                       "lisura e responsabilidade, seguindo os princípios éticos e as normas aplicáveis à advocacia, "
+                       "podendo substabelecer os poderes recebidos a outro advogado, se necessário."),
+        Bloco("texto", f"**3.2.** A obrigação do CONTRATADO é de meio: ele não garante o resultado nem os valores "
+                       f"estimados em parecer, que {resultado}."),
+        Bloco("texto", "**3.3.** O CONTRATADO responde pela guarda e integridade dos documentos que lhe forem "
+                       "entregues, a partir do protocolo de recebimento."),
+        Bloco("texto", "**3.4.** O CONTRATADO manterá sigilo sobre as informações e documentos do CONTRATANTE, por si "
+                       "e por qualquer pessoa a ele ligada, respondendo pelos danos da violação."),
+        Bloco("subtitulo", "Cláusula 4 — Obrigações do cliente"),
+        Bloco("destaque", "**Em resumo:** entregar documentos verdadeiros, assinar a procuração, pagar em dia, arcar "
+                          "com as despesas" + (" do processo" if judicial else "")
+                          + " e avisar se mudar de endereço ou telefone."),
+        Bloco("texto", f"**4.1.** Fornecer os documentos e informações pedidos pelo CONTRATADO e outorgar "
+                       f"{procuracao_txt} sempre que solicitado."),
+        Bloco("texto", "**4.2.** O CONTRATANTE declara que as informações e documentos fornecidos são lícitos e "
+                       "verdadeiros, ciente de que omissão ou declaração falsa para alterar a verdade dos fatos pode "
+                       "configurar o crime de falsidade ideológica (art. 299 do Código Penal)."),
+        Bloco("texto", custas),
+        Bloco("texto", f"**4.4.** Se for necessário contratar outros profissionais ({profissionais}), o CONTRATADO "
+                       "os indicará e o CONTRATANTE decidirá se os aceita. Aceitando, os honorários desses "
+                       "profissionais ficam a cargo exclusivo do CONTRATANTE."),
+        Bloco("texto", "**4.5.** Agir com pontualidade nas obrigações deste contrato."),
+        Bloco("subtitulo", "Cláusula 5 — Acordo e rescisão"),
+        Bloco("destaque", "**Em resumo:** não feche acordo com o banco sem o escritório. Se encerrar o contrato sem "
+                          "motivo, há multa."),
+        Bloco("texto", "**5.1.** O CONTRATANTE não fará acordo com a instituição financeira sem a ciência e a "
+                       "participação do CONTRATADO. O acordo feito sem ele obriga o CONTRATANTE a pagar os honorários "
+                       "de êxito sobre a economia obtida e, a título de cláusula penal, 30% (trinta por cento) sobre o "
+                       "valor total deste contrato."),
+        Bloco("texto", "**5.2.** Se o CONTRATANTE rescindir este contrato ou revogar o mandato sem justo motivo, "
+                       "pagará os honorários iniciais integrais, os honorários de êxito proporcionais ao trabalho "
+                       "realizado, calculados sobre o proveito que vier a ser obtido, e multa de 30% (trinta por "
+                       "cento) sobre o valor total deste contrato."),
+        Bloco("texto", "**5.3.** O CONTRATADO poderá renunciar ao mandato, observado o art. 5º, § 3º, da Lei nº "
+                       "8.906/94, recebendo os honorários proporcionais ao trabalho já feito."),
+        Bloco("subtitulo", "Cláusula 6 — Comunicações"),
+        Bloco("destaque", "**Em resumo:** vamos falar com você por e-mail e WhatsApp. Se mudar de endereço, e-mail ou "
+                          "celular, avise por escrito."),
+        Bloco("texto", "**6.1.** Comunicações, notificações e quaisquer contatos dirigidos ao endereço, ao e-mail ou ao "
+                       "telefone do CONTRATANTE informados neste contrato, inclusive por SMS ou WhatsApp, presumem-se "
+                       "válidos para todos os fins de direito."),
+        Bloco("texto", "**6.2.** A mudança de endereço, e-mail ou telefone, ainda que temporária, deve ser comunicada "
+                       "ao CONTRATADO de forma inequívoca e por escrito (e-mail, WhatsApp, carta com AR ou declaração "
+                       "assinada). Sem essa comunicação, o CONTRATANTE arca com os efeitos de não ser localizado."),
+        Bloco("subtitulo", "Cláusula 7 — Dados pessoais (LGPD)"),
+        Bloco("texto", f"**7.1.** O CONTRATADO tratará os dados pessoais do CONTRATANTE apenas para executar este "
+                       f"contrato, cumprir obrigações legais e exercer direitos em processo, nos termos da Lei nº "
+                       f"13.709/2018, e os compartilhará somente com {compartilha}."),
+        Bloco("subtitulo", "Cláusula 8 — Disposições finais"),
+        Bloco("texto", "**8.1.** As partes assinam este contrato por meio eletrônico, pela plataforma ZapSign, e "
+                       "reconhecem a validade dessas assinaturas nos termos do art. 10, § 2º, da MP nº 2.200-2/2001."),
+        Bloco("texto", "**8.2.** Este contrato é título executivo extrajudicial, nos termos do art. 24 da Lei nº "
+                       "8.906/94 e do art. 784, XII, do Código de Processo Civil."),
+        Bloco("texto", f"**8.3.** Para dirimir questões deste contrato, prevalece o Estatuto da Advocacia, ficando "
+                       f"eleito o foro da Comarca de {cidade}."),
+        Bloco("texto", "E, por estarem de pleno acordo, as partes assinam este instrumento eletronicamente."),
         Bloco("centro", f"{cidade}, {data_extenso()}."),
         Bloco("assinatura", _assinatura_cliente(c, "CONTRATANTE")),
-        Bloco("assinatura", f"**CONTRATADO**<br/>{s.escritorio_razao_social}"),
+        Bloco("assinatura", _assinatura_escritorio()),
     ]
     return blocos[1:] if final else blocos
 

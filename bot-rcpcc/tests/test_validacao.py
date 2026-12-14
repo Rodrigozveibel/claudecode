@@ -128,7 +128,7 @@ def test_documentos_e_fechamento_usam_valores_validados(monkeypatch, tmp_path):
     c = {"nome_completo": "Carlos Teste", "cpf": "529.982.247-25", "forma_pagamento": "parcelado", "parcelas": 5}
     txt = " ".join(b.texto + " " + json.dumps(b.linhas or [], ensure_ascii=False)
                    for b in documentos.contrato(c, "Banco X", 80_000, hon=hon))
-    assert "R$ 6.000,00" in txt and "R$ 1.800,00" in txt and "R$ 840,00" in txt and "15% (quinze por cento)" in txt
+    assert "R$ 6.000,00" in txt and "R$ 1.800,00" in txt and "R$ 840,00" in txt and "êxito de 15%** (quinze por cento)" in txt
     prop = " ".join(json.dumps(b.linhas or [], ensure_ascii=False)
                     for b in documentos.proposta({"honorarios": hon}, 80_000))
     assert "30% de entrada (R$ 1.800,00) + 5x de R$ 840,00" in prop and "15% sobre a economia" in prop

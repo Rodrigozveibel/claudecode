@@ -110,10 +110,21 @@ def test_contrato_tem_resumo_visual_law_e_verdana():
     blocos = documentos.contrato(c, "Banco Pan S.A.", 25_000, "15/01/2027", final=True)
     resumo = next(b for b in blocos if b.tipo == "resumo")
     linhas = dict(resumo.linhas)
-    assert "entrada de R$ 741,00 + 5x de R$ 345,80" in linhas["Honorários iniciais"]
-    assert "15/01/2027" in linhas["Honorários iniciais"]
-    assert "Banco Pan S.A.:" in linhas["O que fazemos"]
-    assert "garantir resultado" in linhas["Resultado"]
+    assert resumo.texto == "ESTE CONTRATO EM 1 MINUTO" and linhas["Quem contrata"] == "Joana Teste"
+    assert linhas["Quanto custa para começar"] == ("R$ 2.470,00: entrada de R$ 741,00 + 5 parcelas de R$ 345,80, "
+                                                   "a entrada em 15/01/2027")
+    assert "ação revisional do seu contrato com Banco Pan S.A." in linhas["Para quê"]
+    assert "não são devolvidos" in linhas["Se o processo não der resultado"]
+    assert linhas["Quanto custa no final"].startswith("30% da economia gerada: a dívida de hoje (R$ 25.000,00)")
+    assert linhas["Assinatura"] == "Eletrônica, pelo ZapSign"
+    assert len(next(b for b in blocos if b.tipo == "passos").linhas) == 5
+    resumos = [b.texto for b in blocos if b.tipo == "destaque"]
+    assert len(resumos) == 6 and all(r.startswith("**Em resumo:**") for r in resumos)
+    quadro = next(b for b in blocos if b.tipo == "tabela").linhas
+    assert quadro[0] == ["Parcela", "Vencimento", "Valor"] and quadro[1] == ["Entrada", "15/01/2027", "R$ 741,00"]
+    assert quadro[2] == ["1ª", "15/02/2027", "R$ 345,80"] and quadro[6] == ["5ª", "15/06/2027", "R$ 345,80"]
+    assert quadro[-1] == ["Total", "", "R$ 2.470,00"]
+    assert "não garante o resultado" in " ".join(b.texto for b in blocos)
     pdf = documentos.render_pdf(blocos)
     fontes = {str(f.get_object().get("/BaseFont")) for p in PdfReader(io.BytesIO(pdf)).pages
               for f in (p["/Resources"].get("/Font") or {}).values()}
@@ -126,11 +137,22 @@ def test_contrato_em_nome_do_escritorio_e_procuracao_aos_advogados(monkeypatch):
     config.settings.cache_clear()
     c = {"nome_completo": "Joana Teste"}
     contrato = " ".join(b.texto for b in documentos.contrato(c, "Banco X", 25_000, "15/01/2027", final=True))
-    assert "CONTRATADO:** **R ZVEIBEL ADVOGADOS**" in contrato and "contrato social" in contrato
-    assert "RODRIGO" not in contrato.upper().replace("R ZVEIBEL", "") and "CPF nº [PREENCHER]" not in contrato
+    assert ("CONTRATADO:** **R ZVEIBEL SOCIEDADE INDIVIDUAL DE ADVOCACIA**, pessoa jurídica de direito privado, "
+            "registrada na OAB/SP sob o nº 117.209") in contrato
+    assert ("Avenida Itália, nº 606, Jardim das Nações, Taubaté/SP, CEP 12030-212, neste ato representada por seu "
+            "sócio **RODRIGO ZVEIBEL GONÇALVES**, brasileiro, casado, advogado inscrito na OAB/SP sob o nº "
+            "347.600.") in contrato
+    contratado = contrato.split("**CONTRATADO:**")[1].split("As partes")[0]
+    assert "CPF" not in contratado and "[PREENCHER]" not in contratado  # CPF do sócio só com ADVOGADO_CPF
+    assert "OAB/SP 117.209 — por Rodrigo Zveibel Gonçalves, OAB/SP 347.600<br/>Contratado" in contrato
     proc = " ".join(b.texto for b in documentos.procuracao(c, "Banco X", final=True))
     assert "**OUTORGADOS:** **RODRIGO ZVEIBEL GONÇALVES**" in proc and "**FULANA DE TAL**, OAB/SP 1.234" in proc
-    assert "advogados integrantes da sociedade **R ZVEIBEL ADVOGADOS**" in proc and "outorgando-lhes" in proc
+    assert "advogados integrantes da sociedade **R ZVEIBEL SOCIEDADE INDIVIDUAL DE ADVOCACIA**" in proc
+    assert "outorgando-lhes" in proc
+    monkeypatch.setenv("ADVOGADO_CPF", "000.000.001-91")
+    config.settings.cache_clear()
+    contrato = " ".join(b.texto for b in documentos.contrato(c, "Banco X", 25_000, "15/01/2027", final=True))
+    assert "OAB/SP sob o nº 347.600 e no CPF sob o nº 000.000.001-91." in contrato
     config.settings.cache_clear()
 
 
@@ -179,3 +201,23 @@ def test_laudo_segue_o_modelo(monkeypatch, tmp_path):
     assert sum(b.tipo == "recorte" for b in blocos) == 4
     assert "Embargante" in " ".join(b.texto for b in documentos.pre_laudo(lead, r, "defesa_execucao"))
     assert documentos.render_pdf(blocos)[:4] == b"%PDF" and documentos.render_docx(blocos)[:2] == b"PK"
+
+
+def test_contrato_extrajudicial_sem_nada_de_processo():
+    c = {"nome_completo": "Joana Teste", "forma_pagamento": "parcelado", "parcelas": 5}
+    ext = documentos.contrato(c, "Banco X S.A.", 25_000, "15/01/2027", final=True, tipo="extrajudicial")
+    txt = " ".join(b.texto + " " + str(b.linhas or "") for b in ext)
+    for judicial in ("ad judicia", "sucumbência", "Judiciário", "custas processuais", "instâncias", "juízo",
+                     "trânsito em julgado", "improcedência", "Comarca competente", "gratuidade"):
+        assert judicial not in txt, judicial
+    assert "**NEGOCIAÇÃO EXTRAJUDICIAL** da dívida do CONTRATANTE perante **BANCO X S.A.**" in txt
+    assert "Não estão incluídos o ajuizamento de ação judicial" in txt
+    resumo = dict(next(b for b in ext if b.tipo == "resumo").linhas)
+    assert "Se não houver acordo" in resumo and "Despesas" in resumo and "Despesas do processo" not in resumo
+    assert "acréscimos da cláusula 2.5," in txt  # sem a cláusula de sucumbência, a numeração anda uma casa
+    assert "outorgar procuração sempre que solicitado" in txt
+    rev = " ".join(b.texto for b in documentos.contrato(c, "Banco X", 25_000, "15/01/2027", final=True))
+    assert "**2.3.** Os honorários de sucumbência" in rev and "acréscimos da cláusula 2.6," in rev
+    assert "*ad judicia et extra*" in rev and "gratuidade da justiça" in rev
+    avista = documentos.contrato(c | {"forma_pagamento": "avista"}, "Banco X", 15_000, "15/01/2027", final=True)
+    assert next(b for b in avista if b.tipo == "tabela").linhas[-1] == ["Total", "", "R$ 1.970,00"]

@@ -85,16 +85,18 @@ class Settings(BaseSettings):
     # casos abaixo deste valor não seguem: nem proposta, nem reunião, nem encaminhamento comercial
     valor_minimo_caso: float = 20000.0
     # ===== Dados para contrato e procuração (o que faltar sai como [PREENCHER] e você é avisado) =====
-    escritorio_razao_social: str = "R ZVEIBEL ADVOGADOS"
+    escritorio_razao_social: str = "R ZVEIBEL SOCIEDADE INDIVIDUAL DE ADVOCACIA"
     escritorio_cnpj: str = "23.481.388/0001-95"
     escritorio_registro_oab: str = "117.209"          # registro da sociedade na OAB/SP
-    escritorio_endereco: str = "Av. Itália, 928, 6º andar, salas 608/609"
+    escritorio_endereco: str = "Avenida Itália, nº 606, Jardim das Nações"
+    escritorio_cep: str = "12030-212"
     escritorio_cidade: str = "Taubaté/SP"                # cidade da sede e do foro (ex.: Taubaté/SP)
     advogado_nome_completo: str = "RODRIGO ZVEIBEL GONÇALVES"
     nome_tratamento_advogado: str = "Dr. Rodrigo"   # como a Dani se refere a ele com o cliente que ele fechou
     comandos_advogado: bool = True    # o advogado dá ordens à Dani ("Dani, manda o contrato...") pelo WhatsApp
     advogado_oab: str = "OAB/SP 347.600"
-    advogado_cpf: str = ""
+    advogado_cpf: str = ""                            # opcional: entra na qualificação do contrato
+    advogado_qualificacao: str = "brasileiro, casado"  # nacionalidade e estado civil do sócio, no contrato
     # Advogados que recebem a procuração (a lei exige procuração a advogados, indicando a sociedade: EAOAB
     # art. 15, § 3º; CPC art. 105, § 3º). Formato: "NOME, OAB/SP 000.000; NOME, OAB/SP 000.000".
     # Vazio = advogado_nome_completo + advogado_oab.

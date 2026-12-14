@@ -159,7 +159,7 @@ def test_contrato_e_procuracao_com_curador(monkeypatch, tmp_path):
             "comerciante, portador(a) da cédula de identidade nº 11.111.111-1, inscrito(a) no CPF sob o nº "
             "111.444.777-35") in txt
     assert "conforme termo de curatela do processo nº 0000001-00.2020.8.26.0625." in txt
-    assert "MARCOS TITULAR FICTÍCIO<br/>representado(a) por curador(a) PEDRO CURADOR FICTÍCIO" in txt
+    assert "**MARCOS TITULAR FICTÍCIO**<br/>representado(a) por curador(a) PEDRO CURADOR FICTÍCIO" in txt
     assert not documentos.pendentes(contrato)
     for tipo in ("revisional", "extrajudicial"):
         proc = documentos.procuracao(c, "Banco X", final=True, tipo=tipo)

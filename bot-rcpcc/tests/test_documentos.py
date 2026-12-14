@@ -48,7 +48,7 @@ def test_pacote_completo_no_timbrado(monkeypatch, tmp_path):
     texto = " ".join(texto.split())
     assert "MARIA DA SILVA" in texto and "2.470,00" in texto and "30%" in texto
     assert "741,00" in texto and "5 (cinco) parcelas" in texto and "Taubaté/SP" in texto
-    assert "garantia de" in texto and "5% ao mês" not in texto
+    assert "não garante o resultado" in texto and "5% ao mês" not in texto
     proc = "".join(p.extract_text() for p in PdfReader(io.BytesIO(dict((n, b) for n, b, _ in pacote)
                                                                    ["procuracao-maria.pdf"])).pages)
     proc = " ".join(proc.split())
