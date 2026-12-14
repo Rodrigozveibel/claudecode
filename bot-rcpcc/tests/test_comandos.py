@@ -39,8 +39,9 @@ def _mocks(monkeypatch):
 
 def test_so_responde_quando_chamam_a_dani():
     sim = ["Dani, manda o contrato", "Oi Dani!", "Bom dia, Dani. Preciso de um contrato",
-           "[áudio do lead, transcrito]: Dani manda o contrato pro João"]
-    nao = ["ok, obrigado", "Daniel ligou?", "Fechou com a Dani?"]
+           "[áudio do lead, transcrito]: Dani manda o contrato pro João",
+           "[áudio do lead, transcrito]: Daniel, você tá aí?", "Oi, Danny, tudo bem?"]
+    nao = ["ok, obrigado", "Danilo ligou?", "Fechou com a Dani?"]
     for t in sim:
         assert comandos.chamou_a_dani([{"type": "text", "text": "[recebido em 14/12]"}, {"type": "text", "text": t}]), t
     for t in nao:

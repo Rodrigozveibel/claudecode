@@ -37,7 +37,8 @@ def _txt(t: str) -> str:
 
 def chamou_a_dani(conteudo: list[dict]) -> bool:
     """A mensagem começa chamando a Dani ("Dani, ...", "Oi Dani", "Bom dia, Dani")."""
-    padrao = re.compile(r"^\W*(?:(?:oi|ola|ei|e ai|bom dia|boa tarde|boa noite)\W+)?dani\b")
+    # a transcrição de áudio às vezes escreve "Daniel", "Danny" ou "Dany" no lugar de "Dani"
+    padrao = re.compile(r"^\W*(?:(?:oi|ola|ei|e ai|bom dia|boa tarde|boa noite)\W+)?(?:dani|daniel|danny|dany)\b")
     return any(padrao.search(_txt(b.get("text", ""))) for b in conteudo if b.get("type") == "text")
 
 
@@ -225,6 +226,8 @@ async def processar(cid: str, conteudo: list[dict], service_id: str | None = Non
     s = settings()
     sessao = _sessao()
     if not sessao and not chamou_a_dani(conteudo):
+        trecho = " ".join(b.get("text", "") for b in conteudo if b.get("type") == "text")[-120:]
+        log.info("Mensagem do advogado sem chamar a Dani; ignorada: %s", trecho)
         return None
     messages = (sessao.get("hist") or []) + [{"role": "user", "content": conteudo}]
     texto = ""

@@ -30,7 +30,8 @@ async def _groq(audio: bytes, mimetype: str) -> httpx.Response:
         return await c.post(
             "https://api.groq.com/openai/v1/audio/transcriptions",
             headers={"Authorization": f"Bearer {settings().groq_api_key}"},
-            data={"model": "whisper-large-v3", "language": "pt", "response_format": "text"},
+            # "prompt" ensina o nome da assistente (sem ele, "Dani" costuma virar "Daniel")
+            data={"model": "whisper-large-v3", "language": "pt", "response_format": "text", "prompt": "Dani"},
             files={"file": (f"audio.{ext}", audio, "audio/ogg" if ext == "ogg" else mimetype)},
         )
 
