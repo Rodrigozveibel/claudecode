@@ -550,7 +550,9 @@ def _inscricao_oab(oab: str) -> str:
 def _qualif_escritorio() -> str:
     """Contratado do contrato de honorários: sempre a sociedade, representada pelo sócio."""
     s = settings()
-    cpf = f" e no CPF sob o nº {s.advogado_cpf}" if s.advogado_cpf else ""
+    d = re.sub(r"\D", "", s.advogado_cpf)
+    num = f"{d[:3]}.{d[3:6]}.{d[6:9]}-{d[9:]}" if len(d) == 11 else s.advogado_cpf.strip()
+    cpf = f" e no CPF sob o nº {num}" if num else ""
     return (f"**{s.escritorio_razao_social}**, pessoa jurídica de direito privado, registrada na OAB/SP sob o nº "
             f"{_v(s.escritorio_registro_oab)}, inscrita no CNPJ sob o nº {_v(s.escritorio_cnpj)}, com escritório na "
             f"{_endereco_escritorio()}, neste ato representada por seu sócio **{s.advogado_nome_completo.upper()}**, "
@@ -858,7 +860,7 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
                        "assinada). Sem essa comunicação, o CONTRATANTE arca com os efeitos de não ser localizado."),
         Bloco("subtitulo", "Cláusula 7 — Dados pessoais (LGPD)"),
         Bloco("texto", f"**7.1.** O CONTRATADO tratará os dados pessoais do CONTRATANTE apenas para executar este "
-                       f"contrato, cumprir obrigações legais e exercer direitos em processo, nos termos da Lei nº "
+                       f"contrato, cumprir obrigações legais e exercer direitos{' em processo' if judicial else ''}, nos termos da Lei nº "
                        f"13.709/2018, e os compartilhará somente com {compartilha}."),
         Bloco("subtitulo", "Cláusula 8 — Disposições finais"),
         Bloco("texto", "**8.1.** As partes assinam este contrato por meio eletrônico, pela plataforma ZapSign, e "

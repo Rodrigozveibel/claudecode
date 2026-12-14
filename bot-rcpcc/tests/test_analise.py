@@ -149,7 +149,7 @@ def test_contrato_em_nome_do_escritorio_e_procuracao_aos_advogados(monkeypatch):
     assert "**OUTORGADOS:** **RODRIGO ZVEIBEL GONÇALVES**" in proc and "**FULANA DE TAL**, OAB/SP 1.234" in proc
     assert "advogados integrantes da sociedade **R ZVEIBEL SOCIEDADE INDIVIDUAL DE ADVOCACIA**" in proc
     assert "outorgando-lhes" in proc
-    monkeypatch.setenv("ADVOGADO_CPF", "000.000.001-91")
+    monkeypatch.setenv("ADVOGADO_CPF", "00000000191")  # digitado sem pontos no Railway
     config.settings.cache_clear()
     contrato = " ".join(b.texto for b in documentos.contrato(c, "Banco X", 25_000, "15/01/2027", final=True))
     assert "OAB/SP sob o nº 347.600 e no CPF sob o nº 000.000.001-91." in contrato
@@ -208,7 +208,7 @@ def test_contrato_extrajudicial_sem_nada_de_processo():
     ext = documentos.contrato(c, "Banco X S.A.", 25_000, "15/01/2027", final=True, tipo="extrajudicial")
     txt = " ".join(b.texto + " " + str(b.linhas or "") for b in ext)
     for judicial in ("ad judicia", "sucumbência", "Judiciário", "custas processuais", "instâncias", "juízo",
-                     "trânsito em julgado", "improcedência", "Comarca competente", "gratuidade"):
+                     "trânsito em julgado", "improcedência", "Comarca competente", "gratuidade", "em processo"):
         assert judicial not in txt, judicial
     assert "**NEGOCIAÇÃO EXTRAJUDICIAL** da dívida do CONTRATANTE perante **BANCO X S.A.**" in txt
     assert "Não estão incluídos o ajuizamento de ação judicial" in txt
