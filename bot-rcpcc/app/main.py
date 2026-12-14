@@ -152,7 +152,12 @@ async def teste_audio(secret: str = "", contact_id: str = ""):
     transcreve (teste completo: Digisac -> download -> Groq)."""
     if secret != settings().webhook_secret:
         raise HTTPException(403)
+    import os
     r: dict = {"chave_groq_configurada": bool(settings().groq_api_key)}
+    if not r["chave_groq_configurada"]:
+        # só NOMES (nunca valores) de variáveis que parecem a chave da Groq com nome errado
+        r["variaveis_parecidas"] = sorted(k for k, v in os.environ.items()
+                                          if "GROQ" in k.upper() or (v or "").strip().startswith("gsk_"))
     if not contact_id:
         return {**r, **await audio.diagnostico()}
     msgs = await digisac.listar_mensagens(contact_id, 20)
