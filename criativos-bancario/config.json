@@ -1,0 +1,18 @@
+{
+  "marca": "RZ Advocacia",
+  "monograma": "RZ",
+  "area": "Direito Bancário",
+  "oab": "OAB/UF 000.000",
+  "perfil": "",
+  "cores": {
+    "tinta": "#0D1726",
+    "tinta2": "#16253C",
+    "papel": "#F3EFE6",
+    "papel2": "#E6DFCF",
+    "destaque": "#E2A43C",
+    "sim": "#2F8F63",
+    "nao": "#C9483A",
+    "mutedEscuro": "#9AA8BA",
+    "mutedClaro": "#566070"
+  }
+}

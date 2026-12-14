@@ -1,0 +1,16 @@
+{
+  "name": "criativos-bancario",
+  "version": "1.0.0",
+  "description": "Criativos de Instagram - Direito Bancário",
+  "scripts": {
+    "render": "node render.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@fontsource/fraunces": "^5.3.2",
+    "@fontsource/inter": "^5.3.2"
+  },
+  "private": true
+}
