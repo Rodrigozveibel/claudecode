@@ -77,6 +77,8 @@ class Settings(BaseSettings):
     escritorio_endereco: str = "Av. Itália, 928, 6º andar, salas 608/609"
     escritorio_cidade: str = "Taubaté/SP"                # cidade da sede e do foro (ex.: Taubaté/SP)
     advogado_nome_completo: str = "RODRIGO ZVEIBEL GONÇALVES"
+    nome_tratamento_advogado: str = "Dr. Rodrigo"   # como a Dani se refere a ele com o cliente que ele fechou
+    comandos_advogado: bool = True    # o advogado dá ordens à Dani ("Dani, manda o contrato...") pelo WhatsApp
     advogado_oab: str = "OAB/SP 347.600"
     advogado_cpf: str = ""
     # Advogados que recebem a procuração (a lei exige procuração a advogados, indicando a sociedade: EAOAB

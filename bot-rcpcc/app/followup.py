@@ -65,6 +65,19 @@ MENSAGENS: dict[str, list[tuple[str, str | None]]] = {
     ],
 }
 
+# cliente que o advogado fechou por fora e ainda não mandou os dados para o contrato
+MENSAGENS["coleta_dados"] = [
+    ("Oi{nome}! Conseguiu separar os dados para o seu contrato? Pode mandar por aqui mesmo, até foto do documento "
+     "serve.", None),
+    ("Bom dia{nome}! Seu contrato está quase pronto: só faltam os seus dados para eu finalizar e te mandar o link "
+     "de assinatura pelo celular.", None),
+    ("Oi{nome}! Passando para lembrar dos dados do contrato. Se tiver qualquer dúvida, é só me perguntar.", None),
+    ("Oi{nome}, tudo bem? Para darmos andamento ao seu caso, só preciso dos seus dados para o contrato. Quando "
+     "puder, me manda por aqui.", None),
+    ("Oi{nome}! Vou encerrar os lembretes por aqui, mas o seu contrato segue reservado: assim que me mandar os "
+     "dados, eu finalizo e te envio o link para assinar. Fico à disposição!", None),
+]
+
 STATUS_COM_FOLLOWUP = tuple(MENSAGENS)
 
 

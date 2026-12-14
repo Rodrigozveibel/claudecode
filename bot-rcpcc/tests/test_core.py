@@ -102,9 +102,13 @@ def test_dani_nao_entra_em_conversa_da_equipe(tmp_path, monkeypatch):
     # 4) alguém da equipe escreveu: Dani sai da conversa de vez
     c.post("/webhook/digisac?secret=x", json=ev(id="m4", cid="eq3", isFromMe=True, userId="RODRIGO"))
     assert db.get_conversa("eq3")["status"] == "humano"
-    # 5) número dos avisos ao advogado: nunca atendido
+    # 5) número dos avisos ao advogado: nunca entra no funil; só vai para as ordens ("Dani, ...")
     db.kv_set("contato_advogado", "eq4")
     c.post("/webhook/digisac?secret=x", json=ev(id="m5", cid="eq4"))
+    assert db.get_conversa("eq4")["status"] == "triagem" and db.get_lead("eq4") == {}
+    monkeypatch.setenv("COMANDOS_ADVOGADO", "false"); config.settings.cache_clear()
+    _pendentes.pop("eq4", None)
+    c.post("/webhook/digisac?secret=x", json=ev(id="m6", cid="eq4"))
     assert "eq4" not in _pendentes
     _pendentes.clear()
     config.settings.cache_clear(); db._conn = None

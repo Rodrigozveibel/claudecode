@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 
-from . import agent, assinatura, audio, clientes, db, digisac, followup, origem, validacao, zapsign
+from . import agent, assinatura, audio, clientes, comandos, db, digisac, followup, origem, validacao, zapsign
 from .config import settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -400,18 +400,26 @@ async def webhook(request: Request, secret: str = ""):
                                pausado_ate=time.time() + _pausa_horas(cid) * 3600)
             log.info("Equipe falou com %s (usuário %s); Dani fora desta conversa", cid, m.get("userId"))
         return {"ok": True}
-    if cid == db.kv_get("contato_advogado"):
+    eh_advogado = cid == db.kv_get("contato_advogado")
+    if eh_advogado and not s.comandos_advogado:
         return {"ok": True}  # número que recebe os avisos de lead: nunca é atendido pela Dani
-    if _eh_grupo(m) or cid in s.lista("contatos_ignorados"):
-        return {"ok": True}  # grupos de WhatsApp e contatos da lista de ignorados: Dani nunca fala
-    atendente = m.get("ticketUserId")
-    if atendente and atendente != dani_id:
-        log.info("Chamado de %s está com o atendente %s; Dani calada", cid, atendente)
-        return {"ok": True}
+    if not eh_advogado:
+        if _eh_grupo(m) or cid in s.lista("contatos_ignorados"):
+            return {"ok": True}  # grupos de WhatsApp e contatos da lista de ignorados: Dani nunca fala
+        atendente = m.get("ticketUserId")
+        if atendente and atendente != dani_id:
+            log.info("Chamado de %s está com o atendente %s; Dani calada", cid, atendente)
+            return {"ok": True}
     if m.get("type") == "ticket":
         return {"ok": True}
     if not db.marcar("processados", m["id"]):
         return {"ok": True}  # webhook repetido
+    if eh_advogado:  # ordens do advogado ("Dani, manda o contrato..."): mesma espera para juntar mensagens
+        _pendentes.setdefault(cid, []).append(m)
+        if (t := _timers.get(cid)) and not t.done():
+            t.cancel()
+        _timers[cid] = asyncio.create_task(_processar_depois(cid))
+        return {"ok": True}
 
     conv = db.get_conversa(cid)  # garante registro
     # define o fluxo no primeiro contato; conversa "geral" vira RCPCC se o criativo aparecer depois
@@ -528,8 +536,20 @@ async def _anuncio_tardio(cid: str, conv: dict, forcar: bool = False) -> dict | 
     return None
 
 
+async def _comando_advogado(cid: str, msgs: list[dict]) -> None:
+    conteudo, _ = await _montar_conteudo(msgs)
+    try:
+        await comandos.processar(cid, conteudo, db.get_conversa(cid).get("service_id"))
+    except Exception:
+        log.exception("Falha ao tratar a ordem do advogado")
+        await digisac.enviar_texto(cid, "Não consegui fazer isso agora (falha técnica). Tente de novo em alguns "
+                                        "minutos.", db.get_conversa(cid).get("service_id"))
+
+
 async def _atender(cid: str, msgs: list[dict]):
     s = settings()
+    if s.comandos_advogado and cid == db.kv_get("contato_advogado"):
+        return await _comando_advogado(cid, msgs)
     conv = db.get_conversa(cid)
     lead = db.get_lead(cid)
     acolher = s.contato_conhecido_modo == "acolher"
@@ -577,9 +597,11 @@ async def _atender(cid: str, msgs: list[dict]):
     proibidos = [n for n in [s.advogado_whatsapp, *s.lista("contatos_ignorados")] if len(so_digitos(n)) >= 8]
     if len(so_digitos(ctx.telefone)) >= 8 and any(so_digitos(ctx.telefone)[-8:] == so_digitos(n)[-8:]
                                                   for n in proibidos):
+        db.salvar_conversa(cid, status="ignorado")
         if s.advogado_whatsapp and so_digitos(ctx.telefone)[-8:] == so_digitos(s.advogado_whatsapp)[-8:]:
             db.kv_set("contato_advogado", cid)
-        db.salvar_conversa(cid, status="ignorado")
+            if s.comandos_advogado:
+                return await _comando_advogado(cid, msgs)
         log.info("Contato %s (%s) está na lista de números ignorados; Dani não responde", cid, ctx.telefone)
         return
 
@@ -612,7 +634,11 @@ async def _atender(cid: str, msgs: list[dict]):
                        "TRIAGEM DE ÁREAS partindo do assunto do anúncio, sem perguntar de qual anúncio veio.]")
     else:
         nota_origem = "[sistema: lead NÃO veio do anúncio de revisão bancária - aplique a TRIAGEM DE ÁREAS]"
-    if not conv["mensagens"] or conv["origem"] != lead.get("_origem_informada"):
+    if lead.get("fechado_pelo_advogado"):
+        if (nota_fora := comandos.nota_para_dani(db.get_lead(cid))):
+            conteudo.insert(1, {"type": "text", "text": nota_fora})
+            comandos.marcar_nota_informada(cid)
+    elif not conv["mensagens"] or conv["origem"] != lead.get("_origem_informada"):
         conteudo.insert(1, {"type": "text", "text": nota_origem})
         lead = db.get_lead(cid); lead["_origem_informada"] = conv["origem"]
         db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))

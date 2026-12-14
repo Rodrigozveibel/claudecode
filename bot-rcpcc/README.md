@@ -47,6 +47,20 @@ Lead (WhatsApp) -> Digisac -> webhook -> este servidor
 - Regras da OAB (Provimento 205/2021) estão no prompt: não promete resultado, não fala de honorários, não orienta
   parar de pagar e se apresenta como assistente virtual.
 
+## Ordens do advogado à Dani
+
+Do número configurado em `ADVOGADO_WHATSAPP`, escreva para o WhatsApp do escritório começando com "Dani" (texto,
+áudio ou fotos dos documentos do cliente):
+
+> Dani, manda o contrato para o João Silva, 12 98888-7777, revisional contra o Pan, dívida de 28 mil.
+
+- A Dani escreve ao cliente pelo número do escritório. Se faltarem dados (CPF, RG, endereço...), ela mesma pede e, com
+  eles, você recebe as minutas e o link de aprovação. Com os dados completos (ou "eu preencho"), o link vem na hora.
+- Aprovando no link, o contrato vai para o ZapSign e a Dani manda o link de assinatura ao cliente.
+- Honorários: sem valor na ordem, vale o padrão (até o limite). Acima do limite ela pergunta o valor combinado.
+- Depois de uma ordem, as mensagens seguintes em 30 minutos continuam a conversa sem precisar do "Dani".
+- Mensagens suas que não começam com "Dani" continuam ignoradas. Desligar: `COMANDOS_ADVOGADO=false`.
+
 ## Lead do criativo x leads de outras áreas
 
 Cada contato novo é classificado na primeira mensagem:

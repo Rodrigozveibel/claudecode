@@ -525,25 +525,29 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                                "instrucao": "O arquivo já foi enviado; não repita o conteúdo dele."})
 
         if nome == "registrar_fechamento":
-            if (barrado := _barrar_minimo(_divida(ctx, args.get("valor_divida")))):
+            # cliente que o advogado fechou por fora: sem trava de valor mínimo nem de limite
+            por_fora = bool(db.get_lead(ctx.contact_id).get("fechado_pelo_advogado"))
+            if not por_fora and (barrado := _barrar_minimo(_divida(ctx, args.get("valor_divida")))):
                 return barrado
             divida_lead = max(args.get("valor_divida") or 0, db.get_lead(ctx.contact_id).get("valor_divida_atual") or 0)
-            if honorarios.acima_do_limite(divida_lead) and not db.get_lead(ctx.contact_id).get("honorarios"):
+            if not por_fora and honorarios.acima_do_limite(divida_lead) \
+                    and not db.get_lead(ctx.contact_id).get("honorarios"):
                 return json.dumps({"ok": False, "erro": "Dívida acima do limite: este caso não fecha pelo WhatsApp. "
                                    "Diga que um advogado da nossa área bancária vai conduzir e chame "
                                    "transferir_humano (categoria comercial)."})
             if not honorarios.cpf_valido(args["cpf"]):
                 return json.dumps({"ok": False, "erro": "CPF inválido. Peça para o lead conferir e reenviar."})
             lead = db.get_lead(ctx.contact_id)
-            lead["contratante"] = args
+            lead["contratante"] = {**(lead.get("contratante") or {}),
+                                   **{k: v for k, v in args.items() if v not in (None, "")}}
             lead["tipo_servico"] = args.get("tipo_servico") or lead.get("tipo_servico") or "revisional"
             if args.get("numero_processo"):
                 lead["numero_processo"] = args["numero_processo"]
             if args.get("banco"):
                 lead["banco"] = args["banco"]
             db.salvar_lead(ctx.contact_id, lead, lead.get("_score"), "fechado")
-            faltam = [k for k, v in args.items()
-                      if v in (None, "") and k not in ("nacionalidade", "parcelas", "numero_processo")]
+            faltam = [k for k in args if lead["contratante"].get(k) in (None, "")
+                      and k not in ("nacionalidade", "parcelas", "numero_processo")]
             com_processo = documentos.tem_processo(lead["tipo_servico"])
             papeis = "contrato e procuração" if com_processo else "contrato"
             os_papeis = "o contrato e a procuração" if com_processo else "o contrato"
