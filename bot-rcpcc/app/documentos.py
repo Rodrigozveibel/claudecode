@@ -10,9 +10,10 @@ import io
 import logging
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_RIGHT
 from reportlab.lib.pagesizes import A4
@@ -771,6 +772,7 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
             ["Quem presta o serviço", s.escritorio_razao_social.title().replace(" De ", " de ")],
             ["Para quê", para_que],
             ["Quanto custa para começar", comecar],
+            ["Como pagar", f"PIX na chave CNPJ {_v(s.escritorio_cnpj)} ({_v(s.escritorio_razao_social).title()})"],
             ["Quanto custa no final", exito_resumo],
             list(sem_resultado),
             ["Despesas" + (" do processo" if judicial else ""), despesas],
@@ -803,8 +805,10 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
                           "contratuais.")] if judicial else []),
         Bloco("texto", f"**2.{4 if judicial else 3}.** Os honorários iniciais remuneram o trabalho de análise e "
                        f"preparação {nao_devolve}."),
-        Bloco("texto", f"**2.{5 if judicial else 4}.** Os pagamentos serão feitos por boleto bancário, PIX ou cartão de "
-                       "crédito, conforme a cobrança emitida pelo CONTRATADO."),
+        Bloco("texto", f"**2.{5 if judicial else 4}.** Os pagamentos serão feitos por PIX, na chave CNPJ nº "
+                       f"{_v(s.escritorio_cnpj)}, de titularidade do CONTRATADO ({_v(s.escritorio_razao_social)}), "
+                       "ou por boleto bancário ou cartão de crédito, quando o CONTRATADO emitir a cobrança. O "
+                       "comprovante do PIX vale como recibo."),
         Bloco("texto", f"**2.{6 if judicial else 5}.** No atraso de qualquer pagamento, incidirá multa de 10% (dez por "
                        "cento), juros de 1% (um por cento) ao mês e correção monetária pelo IGP-M."),
         Bloco("texto", f"**2.{7 if judicial else 6}.** A falta de pagamento de 2 (duas) parcelas consecutivas antecipa "
@@ -1330,6 +1334,17 @@ def salvar(contact_id: str, nome: str, pdf: bytes, docx_bytes: bytes | None = No
     return arquivos
 
 
+def primeiro_vencimento(lead: dict) -> str | None:
+    """Data da 1ª parcela (ou da entrada) que o advogado combinou, em DD/MM/AAAA; None se não há ou já passou."""
+    iso = lead.get("primeiro_vencimento")
+    try:
+        d = date.fromisoformat(iso) if iso else None
+    except ValueError:
+        return None
+    hoje = datetime.now(ZoneInfo(settings().fuso)).date()
+    return d.strftime("%d/%m/%Y") if d and d >= hoje else None
+
+
 async def gerar_pacote(contact_id: str, lead: dict, fechamento: bool) -> list[tuple[str, bytes, str]]:
     """Gera os documentos do lead. Retorna [(nome_arquivo, bytes, mimetype)]."""
     saida: list[tuple[str, bytes, str]] = []
@@ -1340,8 +1355,8 @@ async def gerar_pacote(contact_id: str, lead: dict, fechamento: bool) -> list[tu
     processo = c.get("numero_processo") or lead.get("numero_processo")
     if fechamento:
         divida = c.get("valor_divida") or lead.get("valor_divida_atual")
-        docs = [("contrato", contrato(c, lead.get("banco"), divida, tipo=tipo, processo=processo,
-                                      hon=lead.get("honorarios")))]
+        docs = [("contrato", contrato(c, lead.get("banco"), divida, vencimento=primeiro_vencimento(lead), tipo=tipo,
+                                      processo=processo, hon=lead.get("honorarios")))]
         docs.append(("procuracao", procuracao(c, lead.get("banco"), tipo=tipo, processo=processo)))
         for nome, blocos in docs:
             pdf, dx = render_pdf(blocos), render_docx(blocos)

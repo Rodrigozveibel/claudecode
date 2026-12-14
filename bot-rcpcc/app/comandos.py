@@ -23,7 +23,7 @@ import re
 import base64
 import time
 import unicodedata
-from datetime import datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from . import assinatura, db, digisac, documentos, honorarios, zapsign
@@ -259,17 +259,37 @@ TOOLS = [{
         "so_corrigir": {"type": "boolean", "description": "true para só corrigir honorários ou dados de um contrato "
                                                           "que já está em andamento, SEM escrever ao cliente "
                                                           "(exige contact_id)"},
+        "primeiro_vencimento": _n("string", "Data da 1ª parcela (ou da entrada / do à vista) que o advogado disse, "
+                                            "DD/MM/AAAA; as demais vencem no mesmo dia dos meses seguintes"),
     }},
+}, {
+    "name": "refazer_contrato",
+    "description": "Refaz as minutas do contrato e da procuração de um cliente com contrato em andamento, no modelo "
+                   "atual do escritório e com os dados de agora, e manda ao advogado com um link de aprovação novo "
+                   "(o anterior deixa de valer). Não escreve ao cliente. Use para 'refaz o contrato', 'faz no "
+                   "modelo novo', 'exclui/cancela esse contrato e faz de novo', ou depois de uma correção.",
+    "input_schema": {"type": "object", "additionalProperties": False, "required": ["contact_id"], "properties": {
+        "contact_id": {"type": "string", "description": "contact_id do cliente (buscar_cliente)"},
+        "primeiro_vencimento": _n("string", "Data da 1ª parcela (ou da entrada), DD/MM/AAAA, se o advogado disse")}},
 }]
+
+
+DIAS = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo")
+
+
+def _hoje_txt() -> str:
+    hoje = datetime.now(ZoneInfo(settings().fuso)).date()
+    return f"{hoje.strftime('%d/%m/%Y')} ({DIAS[hoje.weekday()]})"
 
 
 def _system() -> str:
     s = settings()
     return f"""Você é {s.nome_assistente}, assistente virtual do {s.nome_escritorio}, falando com o advogado \
 {s.nome_tratamento_advogado} (o seu chefe) pelo WhatsApp do escritório. Ele te dá ordens.
+Hoje é {_hoje_txt()}.
 Hoje você sabe: preparar o contrato de honorários de um cliente que ele fechou e mandar para assinatura \
-(preparar_contrato), e corrigir honorários ou dados de um contrato em andamento (preparar_contrato com \
-so_corrigir). Você TEM acesso ao Digisac: acha o cliente pelo nome (buscar_cliente) e lê a conversa dele \
+(preparar_contrato), corrigir honorários ou dados de um contrato em andamento (preparar_contrato com \
+so_corrigir) e refazer as minutas com link de aprovação novo (refazer_contrato). Você TEM acesso ao Digisac: acha o cliente pelo nome (buscar_cliente) e lê a conversa dele \
 (ler_conversa). Mensagens marcadas como "do lead" são do advogado; fotos e PDFs que ele mandar são documentos do \
 cliente (RG, CNH, comprovante de endereço): leia os dados deles.
 Regras:
@@ -292,6 +312,19 @@ informado: pergunte o inicial (e, se quiser, entrada, parcelas e % de êxito) an
 - Titular da dívida que não assina por si (interditado: curador; menor: pai_mae; tutelado: tutor; ou procurador): \
 o contrato e a procuração saem no nome do TITULAR (nome, cpf... da ferramenta) "representado(a) por" quem assina \
 (campo representante, com tipo e os dados que souber). A Dani conversa com quem assina e pede os dados dos dois.
+- O que você JÁ faz (nunca diga que não consegue): \
+(1) o contrato sai SEMPRE no modelo oficial do escritório, o que o Dr. Rodrigo aprovou ("Este contrato em 1 minuto", \
+"Em resumo" em cada cláusula, quadro de parcelas); você não recebe nem troca o modelo por aqui (isso é feito no \
+sistema). Na extrajudicial, as cláusulas de processo já saem fora. \
+(2) a procuração vai SEMPRE junto com o contrato, no mesmo envio do ZapSign (judicial: ad judicia et extra; \
+extrajudicial: para negociar com o banco). \
+(3) pagamento: o contrato já diz PIX na chave CNPJ do escritório (ou boleto/cartão, se o escritório emitir). A data \
+da 1ª parcela (ou da entrada) vai em primeiro_vencimento ("amanhã" = a data de amanhã); as outras vencem no mesmo \
+dia dos meses seguintes. Não há campo para outros detalhes de pagamento. \
+(4) "exclui", "cancela" ou "refaz" o contrato: chame refazer_contrato (o link anterior deixa de valer). Para só \
+desistir, basta ele não aprovar ou tocar "Não aprovar" na página. \
+Depois de uma correção com so_corrigir em contrato cujas minutas já foram ao advogado, chame refazer_contrato para \
+ele receber as minutas certas.
 - Não peça confirmação antes de chamar a ferramenta: ele já mandou fazer, e a página de aprovação é a conferência \
 final.
 - Responda curto, em português, sem enrolação: o que você fez e o que acontece em seguida.
@@ -326,6 +359,24 @@ def _abertura(nome: str, rep: dict | None, do_titular: list[str], de_quem_assina
 def _atendidos() -> set[str]:
     s = settings()
     return {x for x in [s.digisac_service_id, *s.lista("rcpcc_service_ids")] if x}
+
+
+def _data(t: str | None) -> str | None:
+    """'15/12/2026', '15/12' ou '2026-12-15' -> '2026-12-15'; None se inválida ou já passou."""
+    t = (t or "").strip()
+    hoje = datetime.now(ZoneInfo(settings().fuso)).date()
+    m = re.fullmatch(r"(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?", t)
+    try:
+        if m:
+            ano = int(m[3]) if m[3] else hoje.year
+            d = date(ano + 2000 if ano < 100 else ano, int(m[2]), int(m[1]))
+            if not m[3] and d < hoje:
+                d = d.replace(year=d.year + 1)
+        else:
+            d = date.fromisoformat(t)
+    except ValueError:
+        return None
+    return d.isoformat() if d >= hoje else None
 
 
 def _honorarios(a: dict, divida) -> dict | None:
@@ -373,6 +424,9 @@ async def _preparar(a: dict) -> dict:
     if divida and honorarios.acima_do_limite(divida) and not a.get("honorario_inicial") and not hon:
         return {"ok": False, "erro": f"Dívida de {_divida_txt(divida)}, acima do padrão: pergunte o honorário inicial, "
                                      "entrada e parcelas e o % de êxito."}
+    venc = _data(a.get("primeiro_vencimento"))
+    if a.get("primeiro_vencimento") and not venc:
+        return {"ok": False, "erro": "Data da 1ª parcela inválida ou já passou: use DD/MM/AAAA, de hoje em diante."}
     tipo = a.get("tipo_servico") or "revisional"
     c = {k: a[k] for k in (*CAMPOS_CONTRATANTE, "nacionalidade") if k != "nome_completo" and a.get(k)}
     c["nome_completo"] = a["nome"]
@@ -431,6 +485,8 @@ async def _preparar(a: dict) -> dict:
             lead[k_lead] = a[k_arg]
     if hon:
         lead["honorarios"] = hon
+    if venc:
+        lead["primeiro_vencimento"] = venc
     lead["proposta"] = honorarios.calcular(float(divida or 0), hon)
     if not so_corrigir or not lead.get("_nota_advogado"):
         lead["_nota_advogado"] = {"abertura": abertura, "informada": False} if pedir_ao_cliente else None
@@ -462,6 +518,44 @@ async def _preparar(a: dict) -> dict:
         "A Dani avisou o cliente que o contrato está sendo preparado. Mande ao advogado o link_aprovacao: ele confere "
         "e completa os dados na página e, ao aprovar, o link do ZapSign vai para o cliente pelo WhatsApp do "
         "escritório." + (f" Na página ainda falta: {', '.join(faltam)}." if faltam else ""))}
+
+
+async def _refazer(a: dict) -> dict:
+    """Gera de novo as minutas (contrato e procuração) no modelo atual, com os dados de agora, manda ao advogado com
+    um link de aprovação novo; o link anterior deixa de valer. Não escreve ao cliente."""
+    s = settings()
+    cid = (a.get("contact_id") or "").strip()
+    lead = db.get_lead(cid) if cid else {}
+    nome = (lead.get("contratante") or {}).get("nome_completo")
+    if not nome:
+        return {"ok": False, "erro": "Esse contato não tem contrato em andamento. Ache o cliente com buscar_cliente e "
+                                     "mande o contact_id; se o contrato ainda não foi pedido, use preparar_contrato."}
+    if not s.advogado_whatsapp:
+        return {"ok": False, "erro": "Falta ADVOGADO_WHATSAPP no Railway para mandar as minutas."}
+    if a.get("primeiro_vencimento"):
+        if not (venc := _data(a["primeiro_vencimento"])):
+            return {"ok": False, "erro": "Data da 1ª parcela inválida ou já passou: use DD/MM/AAAA, de hoje em diante."}
+        lead["primeiro_vencimento"] = venc
+        db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
+    antes = assinatura.situacao(cid)
+    pacote = [p for p in await documentos.gerar_pacote(cid, lead, True) if not p[0].startswith("laudo")]
+    for i, (arq, dados, mime) in enumerate(pacote):
+        await digisac.enviar_arquivo_numero(s.advogado_whatsapp, dados, mime, arq,
+                                            "Minutas refeitas no modelo atual" if i == 0 else "")
+    token = assinatura.criar_aprovacao(cid)
+    venc_txt = documentos.primeiro_vencimento(lead)
+    await digisac.enviar_texto_numero(
+        s.advogado_whatsapp,
+        f"*Aprovar contrato de {nome}* (refeito)\nConfira as minutas acima e aprove com um toque; o link anterior "
+        f"deixou de valer." + (f" 1º vencimento: {venc_txt}." if venc_txt else "") + f"\n{assinatura.link(token)}")
+    log.info("Contrato de %s refeito; novo link de aprovação", cid)
+    ja_foi = antes in ("enviado", "assinado")
+    return {"ok": True, "cliente": nome, "minutas": [p[0] for p in pacote if p[0].endswith(".pdf")],
+            "primeiro_vencimento": venc_txt, "instrucao": (
+                "As minutas e o link novo de aprovação JÁ foram mandados ao advogado (não repita o link). Diga em 1 ou "
+                "2 linhas que refez no modelo atual e que é só conferir e aprovar."
+                + (" AVISE: o contrato anterior já tinha ido para o ZapSign; ao aprovar o novo, ele deve cancelar o "
+                   "anterior no ZapSign para o cliente não assinar os dois." if ja_foi else ""))}
 
 
 # ------------------------------------------------------------------ conversa com o advogado
@@ -516,7 +610,8 @@ async def processar(cid: str, conteudo: list[dict], service_id: str | None = Non
             break
         resultados = []
         for u in usos:
-            fn = {"preparar_contrato": _preparar, "buscar_cliente": _buscar, "ler_conversa": _ler_conversa}.get(u.name)
+            fn = {"preparar_contrato": _preparar, "buscar_cliente": _buscar, "ler_conversa": _ler_conversa,
+                  "refazer_contrato": _refazer}.get(u.name)
             try:
                 out = await fn(u.input) if fn else {"erro": "ferramenta desconhecida"}
             except Exception as e:

@@ -223,6 +223,15 @@ async def buscar_cliente(secret: str = "", nome: str = ""):
             "passos": passos, "dani": await comandos._buscar({"nome": nome})}
 
 
+@app.get("/refazer-contrato")
+async def refazer_contrato(secret: str = "", contact_id: str = "", vencimento: str = ""):
+    """Mesmo que "Dani, refaz o contrato do Fulano": minutas novas no modelo atual e link de aprovação novo ao
+    advogado (o anterior deixa de valer). vencimento: data da 1ª parcela, DD/MM/AAAA (opcional)."""
+    if secret != settings().webhook_secret or not contact_id:
+        raise HTTPException(403)
+    return await comandos._refazer({"contact_id": contact_id, "primeiro_vencimento": vencimento or None})
+
+
 @app.get("/teste-zapsign")
 async def teste_zapsign(secret: str = ""):
     """Confere o token do ZapSign e os dados do escritório que entram no contrato (sem mostrar valores)."""

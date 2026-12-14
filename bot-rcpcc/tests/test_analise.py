@@ -221,3 +221,13 @@ def test_contrato_extrajudicial_sem_nada_de_processo():
     assert "*ad judicia et extra*" in rev and "gratuidade da justiça" in rev
     avista = documentos.contrato(c | {"forma_pagamento": "avista"}, "Banco X", 15_000, "15/01/2027", final=True)
     assert next(b for b in avista if b.tipo == "tabela").linhas[-1] == ["Total", "", "R$ 1.970,00"]
+
+
+def test_contrato_diz_pix_na_chave_cnpj():
+    c = {"nome_completo": "Joana Teste", "forma_pagamento": "parcelado", "parcelas": 5}
+    for tipo in ("revisional", "extrajudicial"):
+        bl = documentos.contrato(c, "Banco X", 25_000, "15/01/2027", final=True, tipo=tipo)
+        txt = " ".join(b.texto for b in bl)
+        assert "por PIX, na chave CNPJ nº 23.481.388/0001-95, de titularidade do CONTRATADO" in txt
+        resumo = dict(next(b for b in bl if b.tipo == "resumo").linhas)
+        assert resumo["Como pagar"].startswith("PIX na chave CNPJ 23.481.388/0001-95")

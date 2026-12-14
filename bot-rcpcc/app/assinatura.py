@@ -62,6 +62,13 @@ def criar_aprovacao(cid: str) -> str:
     return token
 
 
+def situacao(cid: str) -> str | None:
+    """Status do último link de aprovação do cliente: pendente, enviando, enviado, assinado, nao_aprovado..."""
+    token = db.kv_get(f"aprov_cid:{cid}")
+    a = _carregar(token) if token else None
+    return a["status"] if a else None
+
+
 def url_base() -> str:
     s = settings()
     base = s.url_publica or (f"https://{os.environ['RAILWAY_PUBLIC_DOMAIN']}"
@@ -100,8 +107,19 @@ def valores_iniciais(cid: str) -> dict:
              forma_pagamento=c.get("forma_pagamento") or "parcelado",
              tipo_servico=documentos.tipo_servico(lead), numero_processo=lead.get("numero_processo") or "",
              parcelas=str(c.get("parcelas") or honorarios.plano(divida, lead.get("honorarios"))["parcelas"]),
-             vencimento=(datetime.now(ZoneInfo(s.fuso)).date() + timedelta(days=s.vencimento_dias)).isoformat())
+             vencimento=_vencimento_inicial(lead))
     return v
+
+
+def _vencimento_inicial(lead: dict) -> str:
+    """A data que o advogado combinou (se ainda não passou) ou hoje + vencimento_dias."""
+    s = settings()
+    hoje = datetime.now(ZoneInfo(s.fuso)).date()
+    try:
+        combinado = date.fromisoformat(lead.get("primeiro_vencimento") or "")
+    except ValueError:
+        combinado = None
+    return (combinado if combinado and combinado >= hoje else hoje + timedelta(days=s.vencimento_dias)).isoformat()
 
 
 def ler_formulario(corpo: bytes) -> dict:

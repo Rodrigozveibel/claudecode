@@ -133,7 +133,8 @@ def test_ordem_completa_pelo_whatsapp(monkeypatch, tmp_path):
     ordem = [{"type": "text", "text": "Dani, manda contrato pro João, 12 98888-7777, Pan, 15 mil"}]
     assert asyncio.run(comandos.processar("adv", ordem)) == "Pronto! Pedi ao João os dados que faltam."
     assert log["contato"] == [("adv", "Pronto! Pedi ao João os dados que faltam.")]
-    assert {x["name"] for x in corpos[0]["tools"]} == {"buscar_cliente", "ler_conversa", "preparar_contrato"}
+    assert {x["name"] for x in corpos[0]["tools"]} == {"buscar_cliente", "ler_conversa", "preparar_contrato",
+                                                          "refazer_contrato"}
     assert "Dr. Rodrigo" in corpos[0]["system"] and "NUNCA peça o telefone" in corpos[0]["system"]
     assert corpos[1]["messages"][2]["content"][0]["type"] == "tool_result"
     # dentro da sessão, a próxima mensagem continua a conversa mesmo sem "Dani"
@@ -346,3 +347,60 @@ def test_fechamento_da_dani_com_representante(monkeypatch, tmp_path):
     assert rep["nome_completo"] == "Ana Mãe Fictícia" and rep["tipo"] == "pai_mae"
     aviso = next(t for n, t in log["numero"] if "CONTRATO FECHADO" in t)
     assert "Assina por ele: genitor(a) Ana Mãe Fictícia" in aviso and "procuração" in aviso
+
+
+def test_refazer_contrato_manda_minutas_novas_e_link_novo(monkeypatch, tmp_path):
+    from datetime import date, timedelta
+    from app import assinatura, documentos
+    _cfg(monkeypatch, tmp_path)
+    log = _mocks(monkeypatch)
+    arquivos = []
+    async def arquivo(n, dados, mime, nome, legenda=""): arquivos.append((n, nome, legenda, dados)); return {}
+    monkeypatch.setattr(digisac, "enviar_arquivo_numero", arquivo)
+    _lead_exemplo()
+    _digisac_fake(monkeypatch, [CONTATO_EX])
+    assert not asyncio.run(comandos._refazer({"contact_id": "cliE"}))["ok"]  # sem contrato em andamento
+    amanha = date.today() + timedelta(days=1)
+    r = asyncio.run(comandos._preparar({"contact_id": "cliE", "nome": "Gervásio Exemplo Fictício",
+                                        "tipo_servico": "extrajudicial", "honorario_inicial": 1970,
+                                        "honorario_parcelas": 10, "exito_pct": 20, "eu_preencho": True,
+                                        "forma_pagamento": "parcelado",
+                                        "primeiro_vencimento": amanha.strftime("%d/%m/%Y"), **COMPLETO}))
+    assert r["ok"] and db.get_lead("cliE")["primeiro_vencimento"] == amanha.isoformat()
+    primeiro = r["link_aprovacao"].rsplit("/", 1)[1]
+    assert assinatura.valores_iniciais("cliE")["vencimento"] == amanha.isoformat()  # data combinada já na página
+
+    log["numero"].clear(); log["contato"].clear()
+    r = asyncio.run(comandos._refazer({"contact_id": "cliE"}))
+    assert r["ok"] and r["primeiro_vencimento"] == amanha.strftime("%d/%m/%Y")
+    assert [a[1] for a in arquivos] == ["contrato-gervásio.pdf", "contrato-gervásio.docx",
+                                        "procuracao-gervásio.pdf", "procuracao-gervásio.docx"]  # sem laudo
+    assert all(a[0] == "5512900000000" for a in arquivos) and arquivos[0][2] == "Minutas refeitas no modelo atual"
+    import io
+    from pypdf import PdfReader
+    txt = " ".join(" ".join(p.extract_text() for p in PdfReader(io.BytesIO(arquivos[0][3])).pages).split())
+    assert "ESTE CONTRATO EM 1 MINUTO" in txt and "NEGOCIAÇÃO EXTRAJUDICIAL" in txt and "PIX" in txt
+    assert f"10 parcelas de R$ 197,00, a primeira em {amanha.strftime('%d/%m/%Y')}" in txt  # data combinada
+    (adv, msg), = log["numero"]
+    assert adv == "5512900000000" and "refeito" in msg and "https://robo.exemplo/aprovar/" in msg
+    assert assinatura.situacao("cliE") == "pendente" and assinatura._carregar(primeiro)["status"] == "substituido"
+    assert log["contato"] == []  # não escreveu ao cliente
+
+    # já foi ao ZapSign: refaz, mas avisa para cancelar o envelope anterior
+    token = db.kv_get("aprov_cid:cliE")
+    a = assinatura._carregar(token); a["status"] = "enviado"; assinatura._salvar(token, a)
+    r = asyncio.run(comandos._refazer({"contact_id": "cliE", "primeiro_vencimento": "01/01/2000"}))
+    assert not r["ok"] and "já passou" in r["erro"]
+    r = asyncio.run(comandos._refazer({"contact_id": "cliE"}))
+    assert r["ok"] and "cancelar o anterior no ZapSign" in r["instrucao"]
+
+
+def test_data_combinada():
+    from datetime import date, timedelta
+    hoje = date.today()
+    assert comandos._data((hoje + timedelta(days=1)).strftime("%d/%m/%Y")) == (hoje + timedelta(days=1)).isoformat()
+    assert comandos._data(hoje.isoformat()) == hoje.isoformat()
+    assert comandos._data("01/01/2000") is None and comandos._data("32/13/2027") is None and comandos._data("") is None
+    ontem = hoje - timedelta(days=1)
+    assert comandos._data(ontem.strftime("%d/%m")) == ontem.replace(year=ontem.year + 1).isoformat()  # sem ano: próximo
+    assert "Hoje é " + hoje.strftime("%d/%m/%Y") in comandos._system() and "refazer_contrato" in comandos._system()

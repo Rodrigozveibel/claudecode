@@ -65,6 +65,10 @@ Do número configurado em `ADVOGADO_WHATSAPP`, escreva para o WhatsApp do escrit
   lê a conversa dele (inclusive fotos de RG/CNH) e escreve na mesma conversa, mesmo que o chamado esteja com você.
   Se houver dois parecidos, ela pergunta qual. Teste da busca: `/buscar-cliente?secret=...&nome=Fulano`.
 - Corrigir sem escrever ao cliente: "Dani, no contrato do João, 1.970 em até 10x e 20% de êxito".
+- Data da 1ª parcela: "a primeira vence amanhã" (ou DD/MM): já sai na minuta e na página de aprovação.
+- Refazer: "Dani, refaz o contrato do João" gera minutas novas no modelo atual e um link de aprovação novo (o anterior
+  deixa de valer). Pelo navegador: `/refazer-contrato?secret=...&contact_id=...&vencimento=DD/MM/AAAA`.
+- Pagamento: o contrato diz PIX na chave CNPJ do escritório (ou boleto/cartão, se o escritório emitir).
 - A Dani escreve ao cliente pelo número do escritório. Se faltarem dados (CPF, RG, endereço...), ela mesma pede e, com
   eles, você recebe as minutas e o link de aprovação. Com os dados completos (ou "eu preencho"), o link vem na hora.
 - Aprovando no link, o contrato vai para o ZapSign e a Dani manda o link de assinatura ao cliente.
