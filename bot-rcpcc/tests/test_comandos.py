@@ -301,3 +301,48 @@ def test_busca_no_digisac_descobre_o_filtro_que_funciona(monkeypatch):
     assert [c["id"] for c in achados] == ["a"] and digisac._FILTRO_OK == ["name"]
     assert asyncio.run(digisac.buscar_contatos("ninguem")) == []
     assert digisac.numero_do_contato({"idFromService": "5585900001234@c.us"}) == "5585900001234"
+
+
+def test_ordem_com_curador_dani_fala_com_quem_assina(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    log = _mocks(monkeypatch)
+    r = asyncio.run(comandos._preparar(ARGS | {"nome": "Marcos Titular Fictício", "tipo_servico": "extrajudicial",
+                                               "representante": {"tipo": "curador",
+                                                                 "nome_completo": "Pedro Curador Fictício"}}))
+    assert r["ok"]
+    abertura = log["numero"][0][1]
+    assert abertura.startswith("Oi, Pedro!") and "contrato de honorários de Marcos Titular Fictício" in abertura
+    assert "que você vai assinar como curador(a)" in abertura
+    do_titular = abertura.split("Do(a) Marcos:")[1].split("Seus (de quem assina):")[0]
+    assert "- CPF" in do_titular and "- endereço com CEP" in do_titular and "- RG" not in do_titular
+    seus = abertura.split("Seus (de quem assina):")[1]
+    assert "- CPF" in seus and "- e-mail" in seus and "- foto do termo de curatela" in seus
+    assert "nome completo" not in seus  # o nome de quem assina já veio na ordem
+    lead = db.get_lead("cli1")
+    assert lead["contratante"]["representante"]["tipo"] == "curador"
+    nota = comandos.nota_para_dani(lead)
+    assert "TITULAR da dívida, Marcos Titular Fictício" in nota and "representante (tipo curador)" in nota
+    assert "curador" in comandos._system()
+
+
+def test_fechamento_da_dani_com_representante(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    log = _mocks(monkeypatch)
+    asyncio.run(comandos._preparar(ARGS | {"nome": "Marcos Titular Fictício",
+                                           "representante": {"tipo": "pai_mae"}}))
+    ctx = agent.Contexto(contact_id="cli1")
+    base = {"nome_completo": "Marcos Titular Fictício", "cpf": "52998224725", "valor_divida": 15000,
+            "endereco_com_cep": "Rua Fictícia, 1, Taubaté/SP, CEP 12000-000", "forma_pagamento": "avista",
+            "documentos_recebidos": True, "tipo_servico": "revisional",
+            "representante": {"tipo": "pai_mae", "nome_completo": "Ana Mãe Fictícia", "cpf": "123"}}
+    out = json.loads(asyncio.run(agent.executar_tool(ctx, "registrar_fechamento", base)))
+    assert not out["ok"] and "representante" in out["erro"]
+    base["representante"] |= {"cpf": "111.444.777-35", "email": "ana@exemplo.com"}
+    out = json.loads(asyncio.run(agent.executar_tool(ctx, "registrar_fechamento", base)))
+    assert out["ok"]
+    assert "rg" not in out["faltando"] and "email" not in out["faltando"]  # do titular, opcionais
+    assert "rg do representante" in out["faltando"] and "cpf do representante" not in out["faltando"]
+    rep = db.get_lead("cli1")["contratante"]["representante"]
+    assert rep["nome_completo"] == "Ana Mãe Fictícia" and rep["tipo"] == "pai_mae"
+    aviso = next(t for n, t in log["numero"] if "CONTRATO FECHADO" in t)
+    assert "Assina por ele: genitor(a) Ana Mãe Fictícia" in aviso and "procuração" in aviso

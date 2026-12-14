@@ -153,8 +153,20 @@ TOOLS = [
                                  "description": "revisional: vamos processar o banco (contrato + procuração + "
                                                 "laudo); defesa_execucao: o banco já executa o cliente na Justiça "
                                                 "(contrato + procuração + laudo); extrajudicial: só negociação, sem "
-                                                "processo (só contrato)"},
+                                                "processo (contrato + procuração para negociar)"},
                 "numero_processo": _nullable("string", "Nº do processo de execução, se houver"),
+                "representante": _nullable("object", (
+                    "SÓ quando o titular da dívida não assina por si: interditado (curador), menor de idade (pai ou "
+                    "mãe), tutelado (tutor) ou quem deu procuração (procurador). Os campos acima são do TITULAR (o "
+                    "contrato sai no nome dele); aqui vão os dados de quem assina por ele."),
+                    properties={
+                        "tipo": {"type": "string", "enum": ["curador", "procurador", "pai_mae", "tutor"]},
+                        "nome_completo": {"type": "string"}, "cpf": {"type": "string"}, "rg": {"type": "string"},
+                        "estado_civil": {"type": "string"}, "profissao": {"type": "string"},
+                        "endereco_com_cep": {"type": "string"}, "email": {"type": "string"},
+                        "nacionalidade": {"type": "string"},
+                        "documento": {"type": "string", "description": "Ex.: termo de curatela, processo nº ..."}},
+                    required=["tipo"]),
             }),
     _strict("transferir_atendimento",
             "Transferência acolhedora para a equipe da área (depois de pegar nome e um resumo curto).",
@@ -539,22 +551,31 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                                    "transferir_humano (categoria comercial)."})
             if not honorarios.cpf_valido(args["cpf"]):
                 return json.dumps({"ok": False, "erro": "CPF inválido. Peça para o lead conferir e reenviar."})
+            rep_args = {k: v for k, v in (args.get("representante") or {}).items() if v not in (None, "")}
+            if rep_args.get("cpf") and not honorarios.cpf_valido(rep_args["cpf"]):
+                return json.dumps({"ok": False, "erro": "CPF do representante inválido. Peça para conferir."})
             lead = db.get_lead(ctx.contact_id)
-            lead["contratante"] = {**(lead.get("contratante") or {}),
-                                   **{k: v for k, v in args.items() if v not in (None, "")}}
+            antigo = lead.get("contratante") or {}
+            lead["contratante"] = {**antigo, **{k: v for k, v in args.items()
+                                                if v not in (None, "") and k != "representante"}}
+            if rep_args.get("tipo") in documentos.REPRESENTANTES:
+                lead["contratante"]["representante"] = {**(antigo.get("representante") or {}), **rep_args}
             lead["tipo_servico"] = args.get("tipo_servico") or lead.get("tipo_servico") or "revisional"
             if args.get("numero_processo"):
                 lead["numero_processo"] = args["numero_processo"]
             if args.get("banco"):
                 lead["banco"] = args["banco"]
             db.salvar_lead(ctx.contact_id, lead, lead.get("_score"), "fechado")
+            rep = documentos.representante(lead["contratante"])
             faltam = [k for k in args if lead["contratante"].get(k) in (None, "")
-                      and k not in ("nacionalidade", "parcelas", "numero_processo")]
-            com_processo = documentos.tem_processo(lead["tipo_servico"])
-            papeis = "contrato e procuração" if com_processo else "contrato"
-            os_papeis = "o contrato e a procuração" if com_processo else "o contrato"
-            preparando = ("o contrato e a procuração estão sendo preparados" if com_processo
-                          else "o contrato está sendo preparado")
+                      and k not in ("nacionalidade", "parcelas", "numero_processo", "representante")
+                      and not (rep and k in documentos.OPCIONAIS_REPRESENTADO)]
+            if rep:
+                faltam += [f"{k} do representante" for k in ("nome_completo", "cpf", "rg", "estado_civil",
+                                                              "profissao", "endereco_com_cep", "email")
+                           if not rep.get(k)]
+            papeis, os_papeis = "contrato e procuração", "o contrato e a procuração"  # procuração vai sempre
+            preparando = "o contrato e a procuração estão sendo preparados"
             ctx.status_novo = "fechado"
             plano = honorarios.plano(divida_lead, lead.get("honorarios"))
             if args["forma_pagamento"] == "parcelado" and plano["entrada_pct"]:
@@ -566,7 +587,9 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                    f"entrada + {plano['parcelas']}x" if plano["entrada_pct"] else f"{args.get('parcelas') or ''}x")
             await _avisar_advogado(ctx, f"CONTRATO FECHADO - emitir {papeis} e cobrança",
                                    f"{args['nome_completo']} | CPF {args['cpf']}\n"
-                                   f"Serviço: {documentos.SERVICOS[lead['tipo_servico']]}"
+                                   + (f"Assina por ele: {documentos.REPRESENTANTES[rep['tipo']][1]} "
+                                      f"{rep.get('nome_completo') or '(nome a confirmar)'}\n" if rep else "")
+                                   + f"Serviço: {documentos.SERVICOS[lead['tipo_servico']]}"
                                    + (f" (processo {args['numero_processo']})" if args.get("numero_processo") else "")
                                    + "\n"
                                    f"Inicial: {(prop.get('inicial') or {}).get('valor_fmt') or 'a definir'} ({pag})\n"

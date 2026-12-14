@@ -14,7 +14,11 @@ Abordagem -> qualificação (tipos de contrato, dívida, atraso, cobranças, car
 - **acima de R$ 30 mil:** sem preço no WhatsApp; a Dani agenda reunião online gratuita com o advogado.
 
 **Documentos automáticos (no timbrado `templates/timbrado.pdf`, em PDF e Word):**
-- no fechamento: contrato de honorários e procuração preenchidos com os dados do cliente + pré-laudo de juros;
+- no fechamento: contrato de honorários e procuração preenchidos com os dados do cliente + pré-laudo de juros (a
+  procuração vai sempre: ad judicia no processo; na negociação extrajudicial, com poderes para negociar com o banco);
+- cliente que não assina por si (curador, procurador, pai/mãe de menor, tutor): contrato e procuração no nome do
+  titular, "representado(a) por" quem assina; no ZapSign assina o representante. Amostra:
+  `/amostra?secret=...&doc=contrato&rep=curador`;
 - no agendamento de reunião: pré-laudo, para o advogado chegar à reunião com o cálculo pronto.
 Tudo chega no WhatsApp do advogado como MINUTA para revisar (`ENVIAR_DOCUMENTOS_AO_CLIENTE=false`).
 

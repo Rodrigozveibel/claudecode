@@ -134,7 +134,7 @@ def test_contrato_em_nome_do_escritorio_e_procuracao_aos_advogados(monkeypatch):
     config.settings.cache_clear()
 
 
-def test_procuracao_e_laudo_so_quando_ha_processo(monkeypatch, tmp_path):
+def test_procuracao_sempre_e_laudo_so_quando_ha_processo(monkeypatch, tmp_path):
     _cfg(monkeypatch, tmp_path)
 
     async def media(*a):
@@ -146,7 +146,12 @@ def test_procuracao_e_laudo_so_quando_ha_processo(monkeypatch, tmp_path):
     nomes = lambda lead: {n for n, _, _ in asyncio.run(documentos.gerar_pacote("t", lead, True))}  # noqa: E731
     assert {"contrato-maria.pdf", "procuracao-maria.pdf", "laudo-maria.pdf"} <= nomes(base)
     ext = nomes(base | {"tipo_servico": "extrajudicial"})
-    assert "contrato-maria.pdf" in ext and not any(n.startswith(("procuracao", "laudo")) for n in ext)
+    assert {"contrato-maria.pdf", "procuracao-maria.pdf"} <= ext and not any(n.startswith("laudo") for n in ext)
+    neg = " ".join(b.texto for b in documentos.procuracao({"nome_completo": "Maria"}, "Banco X S.A.", True,
+                                                          "extrajudicial"))
+    assert "extrajudicialmente perante **BANCO X S.A.**" in neg and "Lei Complementar nº 105/2001" in neg
+    assert "negociação extrajudicial das dívidas do OUTORGANTE com **BANCO X S.A.**" in neg
+    assert "ad judicia" not in neg and "gratuidade" not in neg and "HIPOSSUFICIÊNCIA" not in neg
 
     exe = " ".join(b.texto for b in documentos.procuracao({"nome_completo": "Maria"}, "Banco X S.A.", True,
                                                           "defesa_execucao", "1000123-45.2026.8.26.0625"))

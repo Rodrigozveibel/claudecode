@@ -136,3 +136,74 @@ def test_fechamento_manda_link_de_aprovacao_ao_advogado(monkeypatch, tmp_path):
     r = json.loads(asyncio.run(agent.executar_tool(ctx, "registrar_fechamento", args)))
     assert r["ok"] and "link para assinar" in r["instrucao"]
     assert any("https://robo.exemplo/aprovar/" in t for t in log["advogado"])
+
+
+# ------------------------------------------------------------------ contratante com representante
+TITULAR = {"nome_completo": "Marcos Titular Fictício", "cpf": "529.982.247-25",
+           "endereco_com_cep": "Rua Fictícia, 100, Taubaté/SP, CEP 12000-000", "valor_divida": 25000,
+           "forma_pagamento": "avista"}
+REP = {"tipo": "curador", "nome_completo": "Pedro Curador Fictício", "cpf": "111.444.777-35", "rg": "11.111.111-1",
+       "estado_civil": "casado", "profissao": "comerciante", "email": "pedro@exemplo.com",
+       "endereco_com_cep": "Rua Fictícia, 200, Taubaté/SP, CEP 12000-000",
+       "documento": "termo de curatela do processo nº 0000001-00.2020.8.26.0625"}
+
+
+def test_contrato_e_procuracao_com_curador(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    c = TITULAR | {"representante": REP}
+    contrato = documentos.contrato(c, "Banco X", 25000, vencimento="10/01/2099", final=True)
+    txt = " ".join(b.texto for b in contrato)
+    assert ("**MARCOS TITULAR FICTÍCIO**, brasileiro(a), inscrito(a) no CPF sob o nº 529.982.247-25, residente e "
+            "domiciliado(a) em Rua Fictícia, 100") in txt  # do titular, RG/estado civil/profissão/e-mail são opcionais
+    assert ("neste ato representado(a) por seu(sua) curador(a), **PEDRO CURADOR FICTÍCIO**, brasileiro(a), casado, "
+            "comerciante, portador(a) da cédula de identidade nº 11.111.111-1, inscrito(a) no CPF sob o nº "
+            "111.444.777-35") in txt
+    assert "conforme termo de curatela do processo nº 0000001-00.2020.8.26.0625." in txt
+    assert "MARCOS TITULAR FICTÍCIO<br/>representado(a) por curador(a) PEDRO CURADOR FICTÍCIO" in txt
+    assert not documentos.pendentes(contrato)
+    for tipo in ("revisional", "extrajudicial"):
+        proc = documentos.procuracao(c, "Banco X", final=True, tipo=tipo)
+        ptxt = " ".join(b.texto for b in proc)
+        assert "representado(a) por seu(sua) curador(a)" in ptxt and not documentos.pendentes(proc)
+    assert "na qualidade de curador(a) do OUTORGANTE" in " ".join(b.texto for b in documentos.procuracao(c, "X"))
+    sem = " ".join(b.texto for b in documentos.contrato(TITULAR, "Banco X", 25000, vencimento="10/01/2099"))
+    assert "representado" not in sem and documentos.PREENCHER in sem  # sem representante, tudo do titular é exigido
+
+
+def test_aprovacao_com_curador_quem_assina_e_o_curador(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    log = _mocks(monkeypatch)
+    from app import main
+    db.salvar_lead("r1", {"contratante": TITULAR | {"representante": REP}, "banco": "Banco Fictício S.A."}, None, None)
+    db.get_conversa("r1")
+    token = assinatura.criar_aprovacao("r1")
+    c = TestClient(main.app)
+    pagina = c.get(f"/aprovar/{token}").text
+    assert "Pedro Curador Fictício" in pagina and "value='curador' selected" in pagina
+    v = assinatura.valores_iniciais("r1")
+    form = {k: str(v.get(k) or "") for k in v} | {"vencimento": "2099-01-10"}
+    corpo = "&".join(f"{k}={val}" for k, val in form.items()).encode()
+    falta = asyncio.run(assinatura.aprovar(token, assinatura.ler_formulario(corpo.replace(b"rep_cpf=111.444.777-35",
+                                                                                          b"rep_cpf="))))
+    assert "Preencha (representante): CPF" in falta["erros"] and log["docs"] == []
+    r = c.post(f"/aprovar/{token}", content=corpo, headers={"content-type": "application/x-www-form-urlencoded"})
+    assert "Enviado para assinatura" in r.text
+    nome_doc, sigs, _ = log["docs"][0]
+    assert nome_doc == "Contrato de honorários - Marcos Titular Fictício"
+    assert sigs[0]["name"] == "Pedro Curador Fictício" and sigs[0]["email"] == "pedro@exemplo.com"
+    assert log["anexos"] == ["Procuração - Marcos Titular Fictício"]
+    assert "Prontinho, Pedro" in log["cliente"][0]
+    rep = db.get_lead("r1")["contratante"]["representante"]
+    assert rep["tipo"] == "curador" and rep["documento"].startswith("termo de curatela")
+    assert json.loads(db.kv_get(f"aprov:{token}"))["signatario"] == "Pedro Curador Fictício"
+
+
+def test_extrajudicial_tambem_leva_procuracao_ao_zapsign(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    log = _mocks(monkeypatch)
+    db.salvar_lead("e1", {"contratante": CONTRATANTE, "banco": "Banco Fictício S.A."}, None, None)
+    db.get_conversa("e1")
+    token = assinatura.criar_aprovacao("e1")
+    r = asyncio.run(assinatura.aprovar(token, assinatura.ler_formulario(_form(tipo_servico="extrajudicial"))))
+    assert r.get("ok") and log["anexos"] == ["Procuração - Maria Teste da Silva"]
+    assert "o contrato e a procuração" in log["cliente"][0]

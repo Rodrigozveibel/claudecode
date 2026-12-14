@@ -29,6 +29,12 @@ CAMPOS = [("nome_completo", "Nome completo"), ("cpf", "CPF"), ("rg", "RG"), ("na
           ("estado_civil", "Estado civil"), ("profissao", "Profissão"), ("endereco_com_cep", "Endereço com CEP"),
           ("email", "E-mail"), ("banco", "Banco ou financeira (parte contrária)"),
           ("valor_divida", "Dívida atual (R$)")]
+# representante do contratante (curador, procurador, pai/mãe, tutor): é quem assina
+CAMPOS_REP = [("nome_completo", "Nome completo"), ("cpf", "CPF"), ("rg", "RG"), ("nacionalidade", "Nacionalidade"),
+              ("estado_civil", "Estado civil"), ("profissao", "Profissão"), ("endereco_com_cep", "Endereço com CEP"),
+              ("email", "E-mail (recebe o link de assinatura)")]
+TIPOS_REP = {"": "Não tem (o próprio cliente assina)", "curador": "Curador(a)", "procurador": "Procurador(a)",
+             "pai_mae": "Pai ou mãe (menor de idade)", "tutor": "Tutor(a)"}
 
 
 # ------------------------------------------------------------------ registro
@@ -84,6 +90,11 @@ def valores_iniciais(cid: str) -> dict:
     s = settings()
     divida = c.get("valor_divida") or lead.get("valor_divida_atual")
     v = {k: c.get(k) or "" for k, _ in CAMPOS}
+    rep = documentos.representante(c) or {}
+    v.update({f"rep_{k}": rep.get(k) or "" for k, _ in CAMPOS_REP},
+             rep_tipo=rep.get("tipo") or "", rep_documento=rep.get("documento") or "")
+    if rep:
+        v["rep_nacionalidade"] = rep.get("nacionalidade") or "brasileiro(a)"
     v.update(nacionalidade=c.get("nacionalidade") or "brasileiro(a)", banco=lead.get("banco") or c.get("banco") or "",
              valor_divida=(f"{divida:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") if divida else ""),
              forma_pagamento=c.get("forma_pagamento") or "parcelado",
@@ -96,7 +107,8 @@ def valores_iniciais(cid: str) -> dict:
 def ler_formulario(corpo: bytes) -> dict:
     q = parse_qs(corpo.decode("utf-8", "replace"), keep_blank_values=True)
     extras = [("forma_pagamento", ""), ("parcelas", ""), ("vencimento", ""), ("tipo_servico", ""),
-              ("numero_processo", "")]
+              ("numero_processo", ""), ("rep_tipo", ""), ("rep_documento", "")]
+    extras += [(f"rep_{k}", "") for k, _ in CAMPOS_REP]
     f = {k: (q.get(k) or [""])[0].strip() for k, _ in CAMPOS + extras}
     f["tipo_servico"] = f["tipo_servico"] or "revisional"
     return f
@@ -107,9 +119,17 @@ def validar(f: dict, hon: dict | None = None) -> list[str]:
     s = settings()
     p = honorarios.plano(None, hon)
     max_parc = p["parcelas"]
-    erros = [f"Preencha: {rotulo}" for k, rotulo in CAMPOS if not f.get(k)]
+    com_rep = bool(f.get("rep_tipo"))
+    opcionais = documentos.OPCIONAIS_REPRESENTADO if com_rep else ()
+    erros = [f"Preencha: {rotulo}" for k, rotulo in CAMPOS if not f.get(k) and k not in opcionais]
     if f.get("cpf") and not honorarios.cpf_valido(f["cpf"]):
         erros.append("CPF inválido")
+    if f.get("rep_tipo") and f["rep_tipo"] not in documentos.REPRESENTANTES:
+        erros.append("Escolha o tipo de representante")
+    elif com_rep:
+        erros += [f"Preencha (representante): {rotulo}" for k, rotulo in CAMPOS_REP if not f.get(f"rep_{k}")]
+        if f.get("rep_cpf") and not honorarios.cpf_valido(f["rep_cpf"]):
+            erros.append("CPF do representante inválido")
     if f.get("valor_divida") and not _brl_para_float(f["valor_divida"]):
         erros.append("Dívida atual: use um valor como 45.000,00")
     if f.get("tipo_servico") not in documentos.SERVICOS:
@@ -168,15 +188,18 @@ async def _enviar(token: str, a: dict, cid: str, f: dict) -> dict:
     venc = date.fromisoformat(f["vencimento"]).strftime("%d/%m/%Y")
     tipo, processo = f["tipo_servico"], f.get("numero_processo") or None
     c.update(tipo_servico=tipo, numero_processo=processo)
+    if f.get("rep_tipo"):
+        c["representante"] = {"tipo": f["rep_tipo"], "documento": f.get("rep_documento") or None,
+                              **{k: f.get(f"rep_{k}") or None for k, _ in CAMPOS_REP}}
+    else:
+        c.pop("representante", None)
     lead.update(contratante=c, banco=f["banco"], tipo_servico=tipo, numero_processo=processo,
                 proposta=honorarios.calcular(c["valor_divida"] or 0, lead.get("honorarios")))
     db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
 
     contrato = documentos.contrato(c, f["banco"], c["valor_divida"], vencimento=venc, final=True, tipo=tipo,
                                    processo=processo, hon=lead.get("honorarios"))
-    # procuração só quando há processo (revisional ou defesa em execução)
-    procuracao = (documentos.procuracao(c, f["banco"], final=True, tipo=tipo, processo=processo)
-                  if documentos.tem_processo(tipo) else None)
+    procuracao = documentos.procuracao(c, f["banco"], final=True, tipo=tipo, processo=processo)  # sempre
     if documentos.pendentes(contrato) or (procuracao and documentos.pendentes(procuracao)):
         a["status"] = "pendente"
         _salvar(token, a)
@@ -190,26 +213,28 @@ async def _enviar(token: str, a: dict, cid: str, f: dict) -> dict:
     contato = await digisac.get_contato(cid)
     telefone = (contato.get("data") or {}).get("number") or c.get("telefone")
     nome = c["nome_completo"]
-    sigs = [zapsign.signatario(nome, telefone, c.get("email"))]
+    rep = documentos.representante(c)
+    quem_assina = rep["nome_completo"] if rep else nome  # com representante, é ele quem assina
+    sigs = [zapsign.signatario(quem_assina, telefone, (rep or c).get("email"))]
     if s.zapsign_email_escritorio:
         sigs.append(zapsign.signatario(s.escritorio_razao_social, None, s.zapsign_email_escritorio,
                                        email_automatico=True))
     doc = await zapsign.criar_documento(f"Contrato de honorários - {nome}", pdf_c, sigs, cid)
     docs = [doc["token"]]
-    links = [zapsign.link_do_signatario(doc, nome)]
+    links = [zapsign.link_do_signatario(doc, quem_assina)]
     if pdf_p and not await zapsign.anexar(doc["token"], f"Procuração - {nome}", pdf_p):
         doc2 = await zapsign.criar_documento(f"Procuração - {nome}", pdf_p, sigs[:1], cid)
         docs.append(doc2["token"])
-        links.append(zapsign.link_do_signatario(doc2, nome))
+        links.append(zapsign.link_do_signatario(doc2, quem_assina))
 
     pag = ("à vista" if c["forma_pagamento"] == "avista" else
            f"entrada + {c['parcelas']}x" if plano["entrada_pct"] else f"{c['parcelas']}x")
     a.update(status="enviado", enviado=time.time(), docs=docs, links=links, nome=nome, pagamento=pag,
-             vencimento=venc)
+             vencimento=venc, signatario=quem_assina)
     _salvar(token, a)
     db.kv_set("zapsign_envios", json.dumps(_acompanhando() + [token]))
 
-    primeiro = nome.split(" ")[0].title()
+    primeiro = quem_assina.split(" ")[0].title()
     if len(links) == 1:
         texto = (f"Prontinho, {primeiro}! Aqui está o link para assinar "
                  f"{'o contrato e a procuração' if pdf_p else 'o contrato'} pelo celular:\n"
@@ -261,7 +286,7 @@ async def verificar_assinaturas() -> int:
             await agent._avisar_advogado(ctx, "CONTRATO ASSINADO - emitir a cobrança",
                                          f"{a['nome']}\nHonorário inicial: {inicial} ({a['pagamento']}), "
                                          f"1º vencimento {a['vencimento']}.")
-            primeiro = a["nome"].split(" ")[0].title()
+            primeiro = (a.get("signatario") or a["nome"]).split(" ")[0].title()
             await digisac.enviar_texto(a["cid"], (
                 f"Recebemos a sua assinatura, {primeiro}! Seja muito bem-vindo(a) ao {s.nome_escritorio}. "
                 "Agora a nossa equipe vai te enviar por aqui as instruções de pagamento e os próximos passos."),
@@ -320,6 +345,10 @@ def pagina_aprovacao(token: str, f: dict | None = None, erros: list[str] | None 
     e = (lambda k: html.escape(str(f.get(k) or ""), quote=True))
     campos = "".join(f"<label for='{k}'>{html.escape(r)}</label><input id='{k}' name='{k}' value='{e(k)}'>"
                      for k, r in CAMPOS)
+    campos_rep = "".join(f"<label for='rep_{k}'>{html.escape(r)} do representante</label>"
+                         f"<input id='rep_{k}' name='rep_{k}' value='{e('rep_' + k)}'>" for k, r in CAMPOS_REP)
+    tipos_rep = "".join(f"<option value='{k}'{' selected' if (f.get('rep_tipo') or '') == k else ''}>"
+                        f"{html.escape(v)}</option>" for k, v in TIPOS_REP.items())
     sel = (lambda v: " selected" if f.get("forma_pagamento") == v else "")
     tipos = "".join(f"<option value='{k}'{' selected' if f.get('tipo_servico') == k else ''}>"
                     f"{html.escape(v[0].upper() + v[1:])}</option>" for k, v in documentos.SERVICOS.items())
@@ -332,14 +361,23 @@ def pagina_aprovacao(token: str, f: dict | None = None, erros: list[str] | None 
                       f"<div><label for='parcelas'>Parcelas (até {max_parc})</label><input id='parcelas' "
                       f"name='parcelas' inputmode='numeric' value='{e('parcelas')}'></div>")
     corpo = f"""<h1>Aprovar contrato</h1>
-<p>Confira os dados. Ao aprovar, o contrato (e a procuração, se houver processo), com o mesmo texto das minutas que
-você recebeu, sem o aviso de minuta, vão para o ZapSign e a Dani manda o link de assinatura ao cliente.</p>{sem_zap}{erro}
+<p>Confira os dados. Ao aprovar, o contrato e a procuração, com o mesmo texto das minutas que você recebeu, sem o
+aviso de minuta, vão para o ZapSign e a Dani manda o link de assinatura ao cliente.</p>{sem_zap}{erro}
 <form method='post' action='/aprovar/{html.escape(token)}'>
 <div class='card'><label for='tipo_servico'>Tipo de serviço</label><select id='tipo_servico' name='tipo_servico'>
-{tipos}</select><p class='dica'>Procuração só vai junto quando há processo (revisional ou defesa em execução).</p>
+{tipos}</select><p class='dica'>A procuração vai sempre: para o processo ou, na extrajudicial, para negociar com
+o banco.</p>
 <label for='numero_processo'>Nº do processo (só defesa em execução)</label>
 <input id='numero_processo' name='numero_processo' value='{e('numero_processo')}'></div>
 <div class='card'>{campos}</div>
+<div class='card'><label for='rep_tipo'>Representante (quem assina pelo cliente)</label>
+<select id='rep_tipo' name='rep_tipo'>{tipos_rep}</select>
+<p class='dica'>Com representante, o contrato e a procuração saem no nome do cliente "representado(a) por" ele, e
+quem assina no ZapSign é o representante. Do cliente, RG, estado civil, profissão e e-mail passam a ser
+opcionais.</p>{campos_rep}
+<label for='rep_documento'>Documento da representação (opcional)</label>
+<input id='rep_documento' name='rep_documento' value='{e('rep_documento')}'
+placeholder='ex.: termo de curatela, processo nº ...'></div>
 <div class='card'><p class='dica'>Honorário inicial {html.escape(honorarios.texto_inicial(p))}; êxito de
 {p['exito_pct']:g}% {'(valores que você validou para este caso)' if hon else
  '(padrão pela faixa da dívida; se mudar a dívida acima, o valor acompanha a faixa)'}.</p>

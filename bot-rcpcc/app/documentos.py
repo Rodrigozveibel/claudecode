@@ -476,11 +476,50 @@ def render_docx(blocos: list[Bloco]) -> bytes:
 
 
 # ---------------------------------------------------------------- qualificações
+# quem representa o contratante (incapaz, menor ou quem outorgou procuração): (no texto, na assinatura)
+REPRESENTANTES = {"curador": ("seu(sua) curador(a)", "curador(a)"),
+                  "procurador": ("seu(sua) procurador(a)", "procurador(a)"),
+                  "pai_mae": ("seu(sua) genitor(a)", "genitor(a)"),
+                  "tutor": ("seu(sua) tutor(a)", "tutor(a)")}
+# com representante, estes dados do representado podem faltar (bebê sem RG, interditado sem profissão, e-mail
+# de quem assina é o do representante)
+OPCIONAIS_REPRESENTADO = ("rg", "estado_civil", "profissao", "email")
+
+
+def representante(c: dict | None) -> dict | None:
+    r = (c or {}).get("representante")
+    return r if isinstance(r, dict) and r.get("tipo") in REPRESENTANTES else None
+
+
+def _qualif_pessoa(p: dict, opcionais: tuple = ()) -> str:
+    partes = [f"**{_v(p.get('nome_completo')).upper()}**", _v(p.get("nacionalidade") or "brasileiro(a)")]
+    for k, modelo in (("estado_civil", "{}"), ("profissao", "{}"), ("rg", "portador(a) da cédula de identidade nº {}")):
+        if p.get(k) or k not in opcionais:
+            partes.append(modelo.format(_v(p.get(k))))
+    partes += [f"inscrito(a) no CPF sob o nº {_v(p.get('cpf'))}",
+               f"residente e domiciliado(a) em {_v(p.get('endereco_com_cep'))}"]
+    if p.get("email") or "email" not in opcionais:
+        partes.append(f"e-mail {_v(p.get('email'))}")
+    return ", ".join(partes)
+
+
 def _qualif_cliente(c: dict) -> str:
-    return (f"**{_v(c.get('nome_completo')).upper()}**, {_v(c.get('nacionalidade') or 'brasileiro(a)')}, "
-            f"{_v(c.get('estado_civil'))}, {_v(c.get('profissao'))}, portador(a) da cédula de identidade "
-            f"nº {_v(c.get('rg'))}, inscrito(a) no CPF sob o nº {_v(c.get('cpf'))}, residente e domiciliado(a) "
-            f"em {_v(c.get('endereco_com_cep'))}, e-mail {_v(c.get('email'))}")
+    rep = representante(c)
+    if not rep:
+        return _qualif_pessoa(c)
+    doc = f", conforme {rep['documento'].strip().rstrip('.')}" if (rep.get("documento") or "").strip() else ""
+    return (f"{_qualif_pessoa(c, OPCIONAIS_REPRESENTADO)}, neste ato representado(a) por "
+            f"{REPRESENTANTES[rep['tipo']][0]}, {_qualif_pessoa(rep)}{doc}")
+
+
+def _assinatura_cliente(c: dict, papel: str) -> str:
+    """Linha de assinatura do contratante/outorgante: com representante, quem assina é ele."""
+    nome = _v(c.get("nome_completo")).upper()
+    rep = representante(c)
+    if not rep:
+        return f"**{papel}**<br/>{nome}"
+    return (f"**{papel}**<br/>{nome}<br/>representado(a) por {REPRESENTANTES[rep['tipo']][1]} "
+            f"{_v(rep.get('nome_completo')).upper()}")
 
 
 def _sociedade() -> str:
@@ -535,7 +574,8 @@ def tipo_servico(lead_ou_c: dict | None) -> str:
 
 
 def tem_processo(tipo: str | None) -> bool:
-    """Procuração e laudo só existem quando há processo: revisional ou defesa em execução."""
+    """Laudo e gratuidade da justiça só quando há processo: revisional ou defesa em execução. A procuração vai
+    sempre (na negociação extrajudicial, com poderes para negociar com o banco)."""
     return (tipo or "revisional") in ("revisional", "defesa_execucao")
 
 
@@ -732,7 +772,7 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
         Bloco("texto", "Por estarem assim justos e contratados, firmam o presente instrumento, inclusive por meio "
                        "de assinatura eletrônica, nos termos do art. 10, § 2º, da MP 2.200-2/2001."),
         Bloco("centro", f"{cidade}, {data_extenso()}."),
-        Bloco("assinatura", f"**CONTRATANTE**<br/>{_v(c.get('nome_completo')).upper()}"),
+        Bloco("assinatura", _assinatura_cliente(c, "CONTRATANTE")),
         Bloco("assinatura", f"**CONTRATADO**<br/>{s.escritorio_razao_social}"),
     ]
     return blocos[1:] if final else blocos
@@ -741,14 +781,16 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
 # ---------------------------------------------------------------- procuração (modelo do escritório)
 def procuracao(c: dict, banco: str | None, final: bool = False, tipo: str | None = None,
                processo: str | None = None) -> list[Bloco]:
-    """Só existe para casos com processo (revisional ou defesa em execução)."""
+    """Vai em todos os casos: ad judicia (revisional, defesa em execução) ou para negociar (extrajudicial)."""
     s = settings()
-    tipo = "defesa_execucao" if tipo == "defesa_execucao" else "revisional"
+    tipo = tipo if tipo in SERVICOS else "revisional"
     cidade = _v(s.escritorio_cidade)
     outorgados, varios = _qualif_outorgados()
     banco_up = _v(banco).upper()
     lhe = "os OUTORGADOS seus procuradores; onde estes se apresentarem, outorgando-lhes" if varios else \
         "o OUTORGADO seu procurador; onde este se apresentar, outorgando-lhe"
+    if tipo == "extrajudicial":
+        return _procuracao_extrajudicial(c, banco_up, lhe, outorgados, varios, cidade, final)
     if tipo == "defesa_execucao":
         acao = "junto à ação em que é executado(a)"
         extras = "transigir, desistir, reconvir, discordar, ratificar, retificar, receber quantias e intimações, " \
@@ -775,15 +817,51 @@ def procuracao(c: dict, banco: str | None, final: bool = False, tipo: str | None
         Bloco("texto", f"**OUTORGADO{'S' if varios else ''}:** {outorgados}."),
         Bloco("texto", poderes),
         Bloco("subtitulo", "DECLARAÇÃO DE HIPOSSUFICIÊNCIA ECONÔMICA"),
-        Bloco("texto", "Sob as penas da lei e para que produza seus jurídicos e legais efeitos, atendendo ao disposto "
-                       "nos arts. 98 e 99 do Código de Processo Civil, especialmente para obter os benefícios da "
-                       "gratuidade da justiça, **DECLARO** que não disponho de rendimentos suficientes que me permitam "
-                       "pagar custas processuais, honorários advocatícios e valores de depósito recursal sem prejuízo "
-                       "do meu sustento e do de minha família, sendo, desta forma, considerado(a) juridicamente "
-                       "necessitado(a), e requeiro, portanto, o deferimento da gratuidade da justiça."),
+        Bloco("texto", _declaracao_hipossuficiencia(c)),
         Bloco("centro", "Por ser esta a expressão da verdade, assino a presente."),
         Bloco("centro", f"{cidade}, {data_extenso()}."),
-        Bloco("assinatura", f"**OUTORGANTE**<br/>{_v(c.get('nome_completo')).upper()}"),
+        Bloco("assinatura", _assinatura_cliente(c, "OUTORGANTE")),
+    ]
+    return blocos[1:] if final else blocos
+
+
+def _declaracao_hipossuficiencia(c: dict) -> str:
+    inicio = ("Sob as penas da lei e para que produza seus jurídicos e legais efeitos, atendendo ao disposto nos arts. "
+              "98 e 99 do Código de Processo Civil, especialmente para obter os benefícios da gratuidade da justiça, ")
+    fim = ("pagar custas processuais, honorários advocatícios e valores de depósito recursal sem prejuízo do seu "
+           "sustento e do de sua família, sendo, desta forma, considerado(a) juridicamente necessitado(a), e requeiro, "
+           "portanto, o deferimento da gratuidade da justiça.")
+    if rep := representante(c):
+        return (inicio + f"**DECLARO**, na qualidade de {REPRESENTANTES[rep['tipo']][1]} do OUTORGANTE, que ele(a) "
+                "não dispõe de rendimentos suficientes que lhe permitam " + fim)
+    return (inicio + "**DECLARO** que não disponho de rendimentos suficientes que me permitam "
+            + fim.replace("do seu sustento e do de sua família", "do meu sustento e do de minha família"))
+
+
+def _procuracao_extrajudicial(c: dict, banco_up: str, lhe: str, outorgados: str, varios: bool, cidade: str,
+                              final: bool) -> list[Bloco]:
+    """Negociação sem processo: poderes para negociar e obter documentos do banco (inclusive sob sigilo)."""
+    poderes = (f"**PODERES:** O OUTORGANTE nomeia e constitui {lhe} os necessários poderes para representá-lo "
+               f"extrajudicialmente perante **{banco_up}** e perante quaisquer instituições financeiras, "
+               "administradoras de cartão de crédito, empresas de cobrança e de recuperação de crédito, órgãos de "
+               "proteção ao crédito (SPC, Serasa, Boa Vista e congêneres), tabelionatos de protesto, Banco Central do "
+               "Brasil, Procon, plataforma consumidor.gov.br e demais repartições públicas ou privadas, podendo "
+               "negociar, propor, aceitar e recusar acordos, transigir, renegociar dívidas, firmar termos de acordo e "
+               "de renegociação, solicitar e receber cópias de contratos, extratos, faturas, planilhas de evolução do "
+               "débito e demais documentos, inclusive os protegidos por sigilo bancário (Lei Complementar nº "
+               "105/2001), requerer informações, apresentar reclamações, notificações e contranotificações, receber "
+               "quantias e dar quitação, e praticar todos os demais atos necessários ao integral cumprimento do "
+               "presente mandato, podendo, ainda, substabelecer, no todo ou em parte, com ou sem reserva, os poderes "
+               "ora conferidos, que se destinam especialmente à negociação extrajudicial das dívidas do OUTORGANTE "
+               f"com **{banco_up}**{_ponto(banco_up)}")
+    blocos = [
+        Bloco("aviso", "MINUTA GERADA AUTOMATICAMENTE - REVISAR ANTES DE ENVIAR PARA ASSINATURA"),
+        Bloco("titulo", "PROCURAÇÃO"),
+        Bloco("texto", f"**OUTORGANTE:** {_qualif_cliente(c)}."),
+        Bloco("texto", f"**OUTORGADO{'S' if varios else ''}:** {outorgados}."),
+        Bloco("texto", poderes),
+        Bloco("centro", f"{cidade}, {data_extenso()}."),
+        Bloco("assinatura", _assinatura_cliente(c, "OUTORGANTE")),
     ]
     return blocos[1:] if final else blocos
 
@@ -1165,8 +1243,7 @@ async def gerar_pacote(contact_id: str, lead: dict, fechamento: bool) -> list[tu
         divida = c.get("valor_divida") or lead.get("valor_divida_atual")
         docs = [("contrato", contrato(c, lead.get("banco"), divida, tipo=tipo, processo=processo,
                                       hon=lead.get("honorarios")))]
-        if tem_processo(tipo):  # procuração só quando há processo (revisional ou defesa em execução)
-            docs.append(("procuracao", procuracao(c, lead.get("banco"), tipo=tipo, processo=processo)))
+        docs.append(("procuracao", procuracao(c, lead.get("banco"), tipo=tipo, processo=processo)))
         for nome, blocos in docs:
             pdf, dx = render_pdf(blocos), render_docx(blocos)
             salvar(contact_id, nome, pdf, dx)

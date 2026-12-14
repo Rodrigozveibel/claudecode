@@ -235,10 +235,15 @@ async def teste_zapsign(secret: str = ""):
     return r
 
 
+def documentos_rep() -> dict:
+    from . import documentos
+    return documentos.REPRESENTANTES
+
+
 @app.get("/amostra")
-async def amostra(secret: str = "", doc: str = "proposta", tipo: str = "revisional"):
+async def amostra(secret: str = "", doc: str = "proposta", tipo: str = "revisional", rep: str = ""):
     """PDF de exemplo, com dados fictícios, para conferir o visual (proposta, contrato, procuracao, laudo ou
-    analise). tipo: revisional | defesa_execucao | extrajudicial."""
+    analise). tipo: revisional | defesa_execucao | extrajudicial. rep: curador | procurador | pai_mae | tutor."""
     if not secret or secret != settings().webhook_secret:
         raise HTTPException(403)
     from . import documentos
@@ -246,6 +251,13 @@ async def amostra(secret: str = "", doc: str = "proposta", tipo: str = "revision
          "profissao": "professora", "rg": "12.345.678-9", "cpf": "529.982.247-25",
          "endereco_com_cep": "Rua Exemplo, 100, Centro, Taubaté/SP, CEP 12000-000", "email": "maria@exemplo.com",
          "forma_pagamento": "parcelado", "parcelas": 10}
+    if rep in documentos_rep():
+        c["representante"] = {"tipo": rep, "nome_completo": "João Representante Exemplo", "nacionalidade": "brasileiro",
+                              "estado_civil": "casado", "profissao": "comerciante", "rg": "98.765.432-1",
+                              "cpf": "111.444.777-35", "email": "joao@exemplo.com",
+                              "endereco_com_cep": "Rua Exemplo, 200, Centro, Taubaté/SP, CEP 12000-000",
+                              "documento": "termo de curatela expedido no processo nº 0000001-00.2020.8.26.0625"
+                              if rep == "curador" else None}
     lead = {"nome": c["nome_completo"], "banco": "Banco Exemplo S.A.", "valor_divida_atual": 25000,
             "modalidade": "veiculo", "taxa_contrato_am": 3.9, "media_bacen_am": 1.95, "multiplo_da_media": 2.0,
             "mes_referencia_bacen": "03/2024", "contratante": c, "tipo_servico": tipo, "valor_financiado": 31990,

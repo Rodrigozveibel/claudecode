@@ -247,6 +247,15 @@ TOOLS = [{
         "nacionalidade": _n("string", ""),
         "eu_preencho": {"type": "boolean", "description": "true se o advogado disse que ele mesmo completa os dados "
                                                           "(a Dani não pede dados ao cliente)"},
+        "representante": {"type": ["object", "null"], "description": (
+            "SÓ quando o titular da dívida não assina por si: interditado (curador), menor (pai_mae), tutelado "
+            "(tutor) ou procurador. nome/cpf/... acima são do TITULAR (o contrato sai no nome dele); aqui vai quem "
+            "assina por ele (e com quem a Dani conversa)."),
+            "properties": {"tipo": {"type": "string", "enum": ["curador", "procurador", "pai_mae", "tutor"]},
+                           **{k: {"type": ["string", "null"]} for k in (*CAMPOS_CONTRATANTE, "nacionalidade")},
+                           "documento": {"type": ["string", "null"],
+                                         "description": "Ex.: termo de curatela, processo nº ..."}},
+            "required": ["tipo"]},
         "so_corrigir": {"type": "boolean", "description": "true para só corrigir honorários ou dados de um contrato "
                                                           "que já está em andamento, SEM escrever ao cliente "
                                                           "(exige contact_id)"},
@@ -280,12 +289,38 @@ preparar_contrato com o contact_id e so_corrigir=true.
 êxito de {s.honorarios_exito_pct:g}%). Dívida acima de {honorarios._brl(s.limite_fechamento_whatsapp)} sem honorário \
 informado: pergunte o inicial (e, se quiser, entrada, parcelas e % de êxito) antes de chamar a ferramenta.
 - "Em até 10x" (sem falar de entrada) = parcelas iguais: entrada_pct 0.
-- Contratante com representante (curador, procurador, pai/mãe de menor): o sistema ainda NÃO gera contrato com \
-representante. Não prometa isso: avise o advogado que esse contrato precisa ser ajustado por fora antes de assinar.
+- Titular da dívida que não assina por si (interditado: curador; menor: pai_mae; tutelado: tutor; ou procurador): \
+o contrato e a procuração saem no nome do TITULAR (nome, cpf... da ferramenta) "representado(a) por" quem assina \
+(campo representante, com tipo e os dados que souber). A Dani conversa com quem assina e pede os dados dos dois.
 - Não peça confirmação antes de chamar a ferramenta: ele já mandou fazer, e a página de aprovação é a conferência \
 final.
 - Responda curto, em português, sem enrolação: o que você fez e o que acontece em seguida.
 - Pedido que não seja contrato: diga que por enquanto você só prepara e envia contrato para assinatura."""
+
+
+def _abertura(nome: str, rep: dict | None, do_titular: list[str], de_quem_assina: list[str], pedir: bool) -> str:
+    """Primeira mensagem ao cliente. Com representante, fala com quem assina (é quem está na conversa)."""
+    s = settings()
+    titular = nome.split(" ")[0].title()
+    if rep:
+        papel = documentos.REPRESENTANTES[rep["tipo"]][1]
+        oi = f"Oi, {rep['nome_completo'].split(' ')[0].title()}!" if rep.get("nome_completo") else "Oi!"
+        texto = (f"{oi} Aqui é a {s.nome_assistente}, assistente virtual do {s.nome_escritorio}. O "
+                 f"{s.nome_tratamento_advogado} me pediu para preparar o contrato de honorários de {nome.title()}, "
+                 f"que você vai assinar como {papel}.")
+        listas = ([f"Do(a) {titular}:"] + [f"- {x}" for x in do_titular] if do_titular else []) + \
+                 (["Seus (de quem assina):"] + [f"- {x}" for x in de_quem_assina] if de_quem_assina else [])
+        if pedir and rep["tipo"] in ("curador", "tutor") and not rep.get("documento"):
+            listas.append(f"- foto do termo de {'curatela' if rep['tipo'] == 'curador' else 'tutela'}")
+    else:
+        texto = (f"Oi, {titular}! Aqui é a {s.nome_assistente}, assistente virtual do {s.nome_escritorio}. "
+                 f"O {s.nome_tratamento_advogado} me pediu para preparar o seu contrato de honorários.")
+        listas = [f"- {x}" for x in do_titular]
+    if not pedir:
+        return texto + " Assim que ficar pronto, te mando aqui o link para assinar pelo celular."
+    return (texto + "\n\nPara isso, preciso destes dados:\n" + "\n".join(listas)
+            + "\n\nPode me mandar por aqui mesmo (se preferir, uma foto do RG ou da CNH e do comprovante de "
+              "endereço também serve).")
 
 
 def _atendidos() -> set[str]:
@@ -349,21 +384,21 @@ async def _preparar(a: dict) -> dict:
         c["forma_pagamento"] = a["forma_pagamento"]
         c["parcelas"] = (honorarios.plano(divida, hon)["parcelas"] if a["forma_pagamento"] == "parcelado"
                          else None)
+    rep_novo = {k: v for k, v in (a.get("representante") or {}).items() if v not in (None, "")}
+    if rep_novo.get("tipo") in documentos.REPRESENTANTES:
+        if rep_novo.get("cpf") and not honorarios.cpf_valido(rep_novo["cpf"]):
+            rep_novo.pop("cpf")
+        c["representante"] = {**((antes.get("contratante") or {}).get("representante") or {}), **rep_novo}
     conhecidos = {**(antes.get("contratante") or {}), **c}
-    faltam = [r for k, r in CAMPOS_CONTRATANTE.items() if not conhecidos.get(k)]
-    if len(a["nome"].split()) < 2 and "nome completo" not in faltam:
-        faltam.insert(0, "nome completo")
+    rep = documentos.representante(conhecidos)
+    do_titular = [r for k, r in CAMPOS_CONTRATANTE.items()
+                  if not conhecidos.get(k) and not (rep and k in documentos.OPCIONAIS_REPRESENTADO)]
+    if len(a["nome"].split()) < 2 and "nome completo" not in do_titular:
+        do_titular.insert(0, "nome completo")
+    de_quem_assina = [r for k, r in CAMPOS_CONTRATANTE.items() if not rep.get(k)] if rep else []
+    faltam = do_titular + [f"{x} de quem assina" for x in de_quem_assina]
     pedir_ao_cliente = bool(faltam) and not a.get("eu_preencho")
-
-    primeiro = a["nome"].split(" ")[0].title()
-    abertura = (f"Oi, {primeiro}! Aqui é a {s.nome_assistente}, assistente virtual do {s.nome_escritorio}. "
-                f"O {s.nome_tratamento_advogado} me pediu para preparar o seu contrato de honorários.")
-    if pedir_ao_cliente:
-        abertura += ("\n\nPara isso, preciso destes dados:\n" + "\n".join(f"- {x}" for x in faltam)
-                     + "\n\nPode me mandar por aqui mesmo (se preferir, uma foto do RG ou da CNH e do comprovante de "
-                       "endereço também serve).")
-    else:
-        abertura += " Assim que ficar pronto, te mando aqui o link para assinar pelo celular."
+    abertura = _abertura(a["nome"], rep, do_titular, de_quem_assina, pedir_ao_cliente)
     mesma_conversa = bool(contato_id) and (not _atendidos() or contato.get("serviceId") in _atendidos())
     if so_corrigir:
         cid = contato_id
@@ -504,6 +539,16 @@ def nota_para_dani(lead: dict) -> str | None:
         return None
     c = lead.get("contratante") or {}
     conhecidos = {r: c[k] for k, r in CAMPOS_CONTRATANTE.items() if c.get(k)}
+    rep = documentos.representante(c)
+    if rep:
+        papel = documentos.REPRESENTANTES[rep["tipo"]][1]
+        quem = (f" O contrato é no nome do TITULAR da dívida, {c.get('nome_completo')}; quem conversa com você e "
+                f"assina é o(a) {papel} ({rep.get('nome_completo') or 'nome a confirmar'}). Dados já conhecidos de "
+                f"quem assina: {json.dumps({r: rep[k] for k, r in CAMPOS_CONTRATANTE.items() if rep.get(k)}, ensure_ascii=False)}. "
+                f"No registrar_fechamento, os dados do titular vão nos campos principais e os de quem assina em "
+                f"representante (tipo {rep['tipo']}).")
+    else:
+        quem = ""
     hon = lead.get("proposta") or {}
     ini, ex = hon.get("inicial") or {}, hon.get("exito") or {}
     tipo = documentos.tipo_servico(lead)
@@ -511,7 +556,8 @@ def nota_para_dani(lead: dict) -> str | None:
            "parcelado" else "à vista")) if c.get("forma_pagamento") else \
         f"pergunte se prefere pagar à vista ou parcelado ({ini.get('texto')})"
     return ("[sistema: este contato JÁ FECHOU com o advogado, que pediu para você preparar o contrato. Você já "
-            f"enviou a ele: \"{n['abertura']}\". Dados já conhecidos: {json.dumps(conhecidos, ensure_ascii=False)}. "
+            f"enviou a ele: \"{n['abertura']}\". Dados já conhecidos: {json.dumps(conhecidos, ensure_ascii=False)}."
+            f"{quem} "
             f"Banco: {lead.get('banco') or 'pergunte'}; dívida: {_divida_txt(lead.get('valor_divida_atual'))}; tipo "
             f"de serviço: {tipo}; honorário inicial {ini.get('texto')} e êxito de {ex.get('pct_sobre_economia')}% "
             f"da economia; {pag}. NÃO faça triagem, qualificação, análise nem proposta. Só colete o que falta (leia "
