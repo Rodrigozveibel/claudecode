@@ -62,7 +62,8 @@ IMAGEM = {"image/jpeg", "image/png", "image/webp", "image/gif"}
 
 @app.get("/health")
 async def health():
-    return {"ok": True}
+    import os
+    return {"ok": True, "versao": (os.environ.get("RAILWAY_GIT_COMMIT_SHA") or "")[:7]}
 
 
 @app.get("/logs")
