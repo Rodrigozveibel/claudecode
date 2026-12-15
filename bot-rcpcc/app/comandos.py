@@ -26,7 +26,7 @@ import unicodedata
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
-from . import assinatura, db, digisac, documentos, honorarios, zapsign
+from . import assinatura, db, digisac, documentos, honorarios, imagens, zapsign
 from .validacao import _padrao_txt
 from .config import settings
 
@@ -212,6 +212,7 @@ async def _ler_conversa(a: dict) -> list[dict] | dict:
         if tipo in ("image", "document") and not m.get("isFromMe"):
             anexos.append(m)
     blocos: list[dict] = [{"type": "text", "text": "Conversa (da mais antiga para a mais nova):\n" + "\n".join(linhas)}]
+    anexados = 0
     for m in anexos[-3:]:
         try:
             arq = await digisac.baixar_arquivo(m, tentativas=1)
@@ -220,13 +221,15 @@ async def _ler_conversa(a: dict) -> list[dict] | dict:
         if not arq:
             continue
         dados, mime = arq
-        b64 = base64.b64encode(dados).decode()
-        if mime in IMAGEM and len(dados) < 4_500_000:
-            blocos.append({"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64}})
+        if mime in IMAGEM:
+            blocos += imagens.blocos(dados, mime)
+            anexados += 1
         elif mime == "application/pdf" and len(dados) < 8_000_000:
-            blocos.append({"type": "document", "source": {"type": "base64", "media_type": mime, "data": b64}})
-    if len(blocos) > 1:
-        blocos.insert(1, {"type": "text", "text": f"Abaixo, {len(blocos) - 1} foto(s)/PDF(s) que o cliente mandou: "
+            blocos.append({"type": "document", "source": {"type": "base64", "media_type": mime,
+                                                          "data": base64.b64encode(dados).decode()}})
+            anexados += 1
+    if anexados:
+        blocos.insert(1, {"type": "text", "text": f"Abaixo, {anexados} foto(s)/PDF(s) que o cliente mandou: "
                                                   "aproveite os dados (nome, CPF, RG, endereço)."})
     return blocos
 

@@ -13,7 +13,8 @@ from zoneinfo import ZoneInfo
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 
-from . import agent, assinatura, audio, clientes, comandos, db, digisac, followup, origem, validacao, zapsign
+from . import (agent, assinatura, audio, clientes, comandos, db, digisac, followup, imagens, origem,
+               validacao, zapsign)
 from .config import settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -420,6 +421,29 @@ async def teste_etiqueta(secret: str = "", contact_id: str = ""):
     return await _etiquetar_lead_anuncio(contact_id)
 
 
+@app.get("/teste-imagem")
+async def teste_imagem(secret: str = "", contact_id: str = "", n: int = 20):
+    """Tamanho real das fotos/prints que o contato mandou e em quantas partes elas vão para a Dani (sem conteúdo)."""
+    if secret != settings().webhook_secret or not contact_id:
+        raise HTTPException(403)
+    msgs = await digisac.listar_mensagens(contact_id, max(1, min(n, 30)))
+    if isinstance(msgs, dict):
+        return msgs
+    out = []
+    for m in msgs:
+        if m.get("isFromMe") or m.get("type") != "image":
+            continue
+        arq = await digisac.baixar_arquivo(m, tentativas=1)
+        if not arq:
+            out.append({"id": m.get("id"), "erro": "não baixou"})
+            continue
+        partes = imagens.preparar(*arq)
+        out.append({"id": m.get("id"), "quando": m.get("timestamp"), "mime": arq[1], "bytes": len(arq[0]),
+                    "pixels": imagens.medir(arq[0]),
+                    "partes_para_a_dani": [imagens.medir(d) for d, _ in partes]})
+    return out
+
+
 @app.get("/debug-mensagens")
 async def debug_mensagens(secret: str = "", contact_id: str = "", n: int = 6):
     """Estrutura das últimas mensagens de um contato no Digisac (textos cortados), para ajustar a leitura."""
@@ -611,8 +635,8 @@ async def _montar_conteudo(msgs: list[dict]) -> tuple[list[dict], bool]:
                            "[lead mandou áudio que não foi possível ouvir: peça, com naturalidade, para escrever "
                            "ou mandar de novo]"})
         elif mime in IMAGEM:
-            blocos.append({"type": "image", "source": {"type": "base64", "media_type": mime,
-                                                       "data": base64.b64encode(dados).decode()}})
+            log.info("Imagem de %s: %s bytes, %s", m.get("contactId"), len(dados), imagens.medir(dados))
+            blocos += imagens.blocos(dados, mime)
         elif mime == "application/pdf":
             blocos.append({"type": "document", "source": {"type": "base64", "media_type": mime,
                                                           "data": base64.b64encode(dados).decode()}})
