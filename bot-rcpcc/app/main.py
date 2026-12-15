@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -44,7 +45,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 async def _lifespan(_app):
     db.conn()
     tasks = [asyncio.create_task(_loop_followup()), asyncio.create_task(_loop_lembrete_reuniao()),
-             asyncio.create_task(_loop_zapsign())]
+             asyncio.create_task(_loop_zapsign()), asyncio.create_task(_loop_repescagem())]
     yield
     for t in tasks:
         t.cancel()
@@ -210,6 +211,43 @@ async def limpar_fila(secret: str = "", dias: float = 2, executar: bool = False)
         resultado[o] += 1
     log.info("Limpeza da fila: %s", dict(resultado))
     return {**r, "executado": True, "resultado": dict(resultado)}
+
+
+@app.get("/repescagem")
+async def repescagem(secret: str = "", dias: float = 1, executar: bool = False, cancelar: bool = False):
+    """Última tentativa com os leads parados na fila (triagem, reunião, oferta) há mais de `dias`: a Dani manda a
+    mensagem de alerta do 3º follow-up (cobrado / avançou / quer processar), um lead a cada ~30 s, das 8h às 21h.
+    24h depois do envio, quem não respondeu tem o chamado encerrado no Digisac; quem respondeu segue com a Dani.
+    Sem executar=true só mostra quem entraria. cancelar=true tira da lista quem ainda não recebeu a mensagem."""
+    from collections import Counter
+    if secret != settings().webhook_secret:
+        raise HTTPException(403)
+    rep = _rep()
+    if cancelar:
+        for cid, e in rep.items():
+            if e.get("fase") == "fila":
+                _rep_set(cid, None)
+        return {"cancelados": sum(1 for e in rep.values() if e.get("fase") == "fila"), "situacao": _rep_resumo()}
+    # quem já está na lista ou recebeu não entra de novo; quem foi pulado é conferido de novo
+    novos = [c for c in _candidatos_repescagem(dias) if rep.get(c["contact_id"], {}).get("fase") not in
+             ("fila", "enviado")]
+    qual = Counter()
+    for c in novos:
+        lead = db.get_lead(c["contact_id"])
+        qual[followup.despedida(lead, c["status"], "")[1]] += 1
+    r = {"parados_ha_mais_de_dias": dias, "novos": len(novos),
+         "por_status": dict(Counter(c["status"] for c in novos)),
+         "por_fluxo": dict(Counter(c["fluxo"] or "?" for c in novos)),
+         "mensagem": {"cobrado": "processado/cobrado (revelia e bloqueio)", "avancou": "já mandou documento ou "
+                      "recebeu proposta (custo da demora)", "autor": "quer entrar com ação (prescrição)",
+                      "quantos": dict(qual)},
+         "situacao": _rep_resumo()}
+    if not executar:
+        return {**r, "executado": False, "como_executar": "repita com &executar=true"}
+    for c in novos:
+        _rep_set(c["contact_id"], {"fase": "fila", "parado_desde": c["ultimo_contato"], "em": time.time()})
+    log.info("Repescagem: %s leads na fila de envio", len(novos))
+    return {**r, "executado": True, "situacao": _rep_resumo()}
 
 
 @app.get("/buscar-cliente")
@@ -958,6 +996,141 @@ async def _encerrar_por_silencio(c: dict) -> None:
         db.salvar_conversa(cid, status="encerrado")
     r = await _fechar_chamado_da_dani(cid)
     log.info("Régua terminou para %s (%s): chamado %s", cid, c["status"], r)
+
+
+# Repescagem da fila (/repescagem): kv "repescagem" = {contact_id: {"fase": "fila"|"enviado"|"pulado", ...}}
+REPESCAGEM_ESPERA = 24 * 3600   # da mensagem de alerta até encerrar o chamado de quem não respondeu
+REPESCAGEM_INTERVALO = (25, 45)  # segundos entre um envio e outro (não parecer disparo em massa ao WhatsApp)
+
+
+def _rep() -> dict:
+    try:
+        return json.loads(db.kv_get("repescagem") or "{}")
+    except ValueError:
+        return {}
+
+
+def _rep_set(cid: str, valor: dict | None) -> None:
+    """Lê, altera e grava de uma vez (sem await no meio): o endpoint e o loop mexem na mesma lista."""
+    d = _rep()
+    if valor is None:
+        d.pop(cid, None)
+    else:
+        d[cid] = valor
+    db.kv_set("repescagem", json.dumps(d))
+
+
+def _rep_resumo() -> dict:
+    from collections import Counter
+    d = _rep()
+    agora = time.time()
+    enviados = [e["em"] for e in d.values() if e.get("fase") == "enviado"]
+    return {"aguardando_envio": sum(1 for e in d.values() if e.get("fase") == "fila"),
+            "enviados_aguardando_24h": len(enviados),
+            "proximo_encerramento_em_horas": round((min(enviados) + REPESCAGEM_ESPERA - agora) / 3600, 1)
+            if enviados else None,
+            "pulados": dict(Counter(e.get("motivo") for e in d.values() if e.get("fase") == "pulado")),
+            "encerrados": int(db.kv_get("repescagem_encerrados") or 0),
+            "responderam": int(db.kv_get("repescagem_responderam") or 0)}
+
+
+def _candidatos_repescagem(dias: float) -> list[dict]:
+    """Leads parados na fila da Dani. Fica de fora: cliente ou parceiro do escritório e reunião já marcada."""
+    agora = time.time()
+    out = []
+    for c in db.conversas_paradas(followup.COM_ALERTA, agora - dias * 86400):
+        if db.get_lead(c["contact_id"]).get("_perfil") in ("cliente", "parceiro"):
+            continue
+        if (c.get("reuniao_inicio") or 0) > agora:
+            continue
+        out.append(c)
+    return sorted(out, key=lambda c: c["ultimo_contato"])  # os mais antigos primeiro
+
+
+async def _motivo_para_pular(cid: str, e: dict, conv: dict) -> str | None:
+    """Confere na hora do envio: a conversa pode ter andado desde que entrou na lista."""
+    if conv["status"] not in followup.COM_ALERTA or conv["ultimo_contato"] != e.get("parado_desde"):
+        return "conversa_andou"
+    if conv["pausado_ate"] > time.time():
+        return "equipe_atendendo"
+    try:
+        t = await digisac.ticket_atual(cid)
+    except Exception:
+        return "erro_digisac"
+    if t is None:
+        return "sem_chamado_aberto"
+    if t.get("userId") and t["userId"] != db.kv_get("dani_user_id"):
+        return "com_atendente"
+    msgs = await digisac.listar_mensagens(cid, 8)
+    ultima = next((m for m in (msgs if isinstance(msgs, list) else []) if m.get("type") != "ticket"), None)
+    if ultima is not None and not ultima.get("isFromMe"):
+        return "lead_escreveu_por_ultimo"  # mensagem do lead sem resposta: precisa de resposta, não de despedida
+    return None
+
+
+async def _rodar_repescagem() -> str | None:
+    """Um passo: encerra quem já passou das 24h sem responder e manda a mensagem de alerta a UM lead da lista."""
+    d = _rep()
+    if not d:
+        return None
+    agora = time.time()
+    for cid, e in d.items():
+        if e.get("fase") != "enviado" or agora - e["em"] < REPESCAGEM_ESPERA:
+            continue
+        conv = db.get_conversa(cid)
+        if conv["status"] == "encerrado":  # não respondeu (se respondesse, o webhook teria tirado do encerrado)
+            r = await _fechar_chamado_da_dani(cid)
+            if r == "erro" and e.get("tentativas", 0) < 5:
+                _rep_set(cid, {**e, "tentativas": e.get("tentativas", 0) + 1})
+                continue
+            db.kv_set("repescagem_encerrados", str(int(db.kv_get("repescagem_encerrados") or 0) + 1))
+            log.info("Repescagem: %s sem resposta em 24h; chamado %s", cid, r)
+        else:
+            db.kv_set("repescagem_responderam", str(int(db.kv_get("repescagem_responderam") or 0) + 1))
+            log.info("Repescagem: %s respondeu (status %s); segue com a Dani", cid, conv["status"])
+        _rep_set(cid, None)
+    hora = datetime.now(ZoneInfo(settings().fuso)).hour
+    if not (followup.INICIO_JANELA <= hora < followup.FIM_JANELA):
+        return None
+    fila = sorted(((cid, e) for cid, e in _rep().items() if e.get("fase") == "fila"),
+                  key=lambda x: x[1].get("parado_desde") or 0)
+    if not fila:
+        return None
+    cid, e = fila[0]
+    conv = db.get_conversa(cid)
+    motivo = await _motivo_para_pular(cid, e, conv)
+    if motivo == "erro_digisac" and e.get("tentativas", 0) < 3:
+        _rep_set(cid, {**e, "tentativas": e.get("tentativas", 0) + 1})
+        return "erro"
+    if motivo:
+        _rep_set(cid, {**e, "fase": "pulado", "motivo": motivo})
+        log.info("Repescagem: %s pulado (%s)", cid, motivo)
+        return "pulado"
+    lead = db.get_lead(cid)
+    primeiro = (lead.get("nome") or "").strip().split(" ")[0]
+    texto, qual = followup.despedida(lead, conv["status"], primeiro)
+    try:
+        await digisac.enviar_texto(cid, texto, conv["service_id"])
+    except Exception:
+        log.exception("Repescagem: falha ao enviar para %s", cid)
+        _rep_set(cid, {**e, "fase": "pulado", "motivo": "envio_falhou"})
+        return "pulado"
+    # encerrado no sistema da Dani já agora (sem mais follow-ups); o chamado no Digisac fica aberto 24h esperando
+    db.salvar_conversa(cid, status="encerrado", followups=followup.TOTAL, followup_em=agora)
+    _rep_set(cid, {"fase": "enviado", "em": agora, "qual": qual, "status_antes": conv["status"]})
+    log.info("Repescagem: alerta (%s) enviado para %s", qual, cid)
+    return "enviado"
+
+
+async def _loop_repescagem():
+    import random
+    while True:
+        try:
+            r = await _rodar_repescagem()
+        except Exception:
+            log.exception("Erro na repescagem")
+            r = None
+        await asyncio.sleep(random.uniform(*REPESCAGEM_INTERVALO) if r in ("enviado", "pulado") else 60)
 
 
 async def _enviar_ou_alertar(r: dict, texto: str, hora: str) -> None:

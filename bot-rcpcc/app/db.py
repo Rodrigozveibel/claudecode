@@ -121,7 +121,7 @@ def conversas_paradas(status: tuple[str, ...], antes_de: float) -> list[dict]:
     marcas = ",".join("?" * len(status))
     with _lock:
         rows = conn().execute(
-            "SELECT contact_id, status, fluxo, ultimo_contato FROM conversas "
+            "SELECT contact_id, status, fluxo, ultimo_contato, service_id, reuniao_inicio FROM conversas "
             f"WHERE status IN ({marcas}) AND ultimo_contato > 0 AND ultimo_contato < ? AND pausado_ate < ?",
             (*status, antes_de, time.time()),
         ).fetchall()

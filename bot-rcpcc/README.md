@@ -53,6 +53,11 @@ Lead (WhatsApp) -> Digisac -> webhook -> este servidor
   responde, a régua recomeça e a Dani retoma de onde parou; se alguém da equipe responde, ela para.
 - Limpar a fila de conversas antigas paradas: `/limpar-fila?secret=...&dias=2` só conta; com `&executar=true`
   encerra os chamados (sem mandar mensagem ao lead).
+- Repescagem (última tentativa antes de encerrar): `/repescagem?secret=...&dias=1` mostra quem entraria; com
+  `&executar=true` a Dani manda a mensagem de alerta do 3º follow-up (cobrado / avançou / quer processar) a cada lead
+  parado na fila, um a cada ~30 s, das 8h às 21h. 24h depois, quem não respondeu tem o chamado encerrado; quem
+  respondeu segue com a Dani. Fica de fora: cliente/parceiro, reunião marcada, chamado com atendente, chamado já
+  fechado e lead cuja última mensagem ficou sem resposta. `&cancelar=true` para quem ainda não recebeu.
 - Regras da OAB (Provimento 205/2021) estão no prompt: não promete resultado, não fala de honorários, não orienta
   parar de pagar e se apresenta como assistente virtual.
 
