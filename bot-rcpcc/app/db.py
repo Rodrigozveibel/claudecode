@@ -46,7 +46,7 @@ def conn() -> sqlite3.Connection:
         cols = {r[1] for r in _conn.execute("PRAGMA table_info(conversas)")}
         for col, ddl in (("fluxo", "TEXT"), ("origem", "TEXT"), ("service_id", "TEXT"),
                          ("reuniao_inicio", "REAL"), ("reuniao_avisos", "INTEGER DEFAULT 0"),
-                         ("followup_em", "REAL DEFAULT 0")):
+                         ("followup_em", "REAL DEFAULT 0"), ("aguardando_desde", "REAL DEFAULT 0")):
             if col not in cols:
                 _conn.execute(f"ALTER TABLE conversas ADD COLUMN {col} {ddl}")
         _conn.commit()
@@ -135,6 +135,15 @@ def transferidas_sem_resposta(antes_de: float) -> list[dict]:
         rows = conn().execute(
             "SELECT contact_id, ultimo_contato FROM conversas WHERE status='humano' AND followups=0 "
             "AND ultimo_contato > 0 AND ultimo_contato < ?", (antes_de,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def aguardando_equipe(antes_de: float) -> list[dict]:
+    """Contatos esperando resposta da equipe desde antes de `antes_de` (a Dani assume)."""
+    with _lock:
+        rows = conn().execute(
+            "SELECT contact_id, status, aguardando_desde FROM conversas WHERE aguardando_desde > 0 "
+            "AND aguardando_desde < ?", (antes_de,)).fetchall()
     return [dict(r) for r in rows]
 
 

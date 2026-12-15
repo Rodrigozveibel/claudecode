@@ -131,6 +131,9 @@ class Settings(BaseSettings):
     debounce_segundos: float = 8.0
     # horas que o robô fica calado depois que um humano responde no ticket
     pausa_humano_horas: int = 12
+    # equipe sem responder o contato (ou sem aparecer depois que a Dani transferiu) por esse tempo: a Dani assume a
+    # conversa. 0 desliga. Regra do Dr. Rodrigo: ninguém fica mais de 20 minutos sem resposta.
+    assumir_apos_minutos: int = 20
 
 
 @lru_cache

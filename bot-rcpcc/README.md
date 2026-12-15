@@ -53,6 +53,11 @@ Lead (WhatsApp) -> Digisac -> webhook -> este servidor
   responde, a régua recomeça e a Dani retoma de onde parou; se alguém da equipe responde, ela para.
 - Limpar a fila de conversas antigas paradas: `/limpar-fila?secret=...&dias=2` só conta; com `&executar=true`
   encerra os chamados (sem mandar mensagem ao lead).
+- Regra dos 20 minutos (`ASSUMIR_APOS_MINUTOS`, padrão 20; 0 desliga): se o contato escreve e ninguém da equipe
+  responde em 20 min (chamado com atendente, conversa que a equipe assumiu, contrato fechado), ou se a Dani transferiu
+  e ninguém apareceu, a Dani assume: lê a conversa recente (inclusive o que a equipe escreveu), responde sem
+  contradizer o que a equipe combinou e segue atendendo até alguém da equipe escrever de novo. "Ok"/"obrigado" não
+  disparam; depois de transferir, ela só retoma sozinha uma vez por dia se o contato não escrever.
 - Repescagem (última tentativa antes de encerrar): `/repescagem?secret=...&dias=1` mostra quem entraria; com
   `&executar=true` a Dani manda a mensagem de alerta do 3º follow-up (cobrado / avançou / quer processar) a cada lead
   parado na fila, um a cada ~30 s, das 8h às 21h. 24h depois, quem não respondeu tem o chamado encerrado; quem

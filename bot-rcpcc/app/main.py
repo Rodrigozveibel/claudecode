@@ -5,6 +5,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -46,7 +47,8 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 async def _lifespan(_app):
     db.conn()
     tasks = [asyncio.create_task(_loop_followup()), asyncio.create_task(_loop_lembrete_reuniao()),
-             asyncio.create_task(_loop_zapsign()), asyncio.create_task(_loop_repescagem())]
+             asyncio.create_task(_loop_zapsign()), asyncio.create_task(_loop_repescagem()),
+             asyncio.create_task(_loop_assumir())]
     yield
     for t in tasks:
         t.cancel()
@@ -548,8 +550,9 @@ async def webhook(request: Request, secret: str = ""):
         if not nossa and not m.get("isFromBot") and m.get("type") != "ticket":
             db.get_conversa(cid)
             # alguém da equipe falou com esse contato: a Dani sai da conversa de vez (até /resetar-contato)
-            db.salvar_conversa(cid, status="humano", followups=followup.TOTAL,
+            db.salvar_conversa(cid, status="humano", followups=followup.TOTAL, aguardando_desde=0,
                                pausado_ate=time.time() + _pausa_horas(cid) * 3600)
+            db.kv_set(f"dani_assumiu:{cid}", "")
             log.info("Equipe falou com %s (usuário %s); Dani fora desta conversa", cid, m.get("userId"))
         return {"ok": True}
     eh_advogado = cid == db.kv_get("contato_advogado")
@@ -559,7 +562,10 @@ async def webhook(request: Request, secret: str = ""):
         if _eh_grupo(m) or cid in s.lista("contatos_ignorados"):
             return {"ok": True}  # grupos de WhatsApp e contatos da lista de ignorados: Dani nunca fala
         atendente = m.get("ticketUserId")
-        if atendente and atendente != dani_id and not _coleta_pedida_pelo_advogado(cid):
+        if atendente and atendente != dani_id and not _coleta_pedida_pelo_advogado(cid) \
+                and not db.kv_get(f"dani_assumiu:{cid}"):
+            if m.get("type") != "ticket":
+                _esperando_equipe(cid)
             log.info("Chamado de %s está com o atendente %s; Dani calada", cid, atendente)
             return {"ok": True}
     if m.get("type") == "ticket":
@@ -743,7 +749,7 @@ async def _comando_advogado(cid: str, msgs: list[dict]) -> None:
                                         "minutos.", db.get_conversa(cid).get("service_id"))
 
 
-async def _atender(cid: str, msgs: list[dict]):
+async def _atender(cid: str, msgs: list[dict], nota_extra: str | None = None):
     s = settings()
     if s.comandos_advogado and cid == db.kv_get("contato_advogado"):
         return await _comando_advogado(cid, msgs)
@@ -752,6 +758,7 @@ async def _atender(cid: str, msgs: list[dict]):
     acolher = s.contato_conhecido_modo == "acolher"
     eh_cliente = acolher and lead.get("_perfil") == "cliente"
     if conv["pausado_ate"] > time.time():
+        _esperando_equipe(cid)
         log.info("Contato %s pausado (humano respondeu); robô calado", cid)
         return
     if await _anuncio_tardio(cid, conv):
@@ -776,6 +783,8 @@ async def _atender(cid: str, msgs: list[dict]):
     # agendar_manual NÃO cala: o lead pergunta "como recebo o link?" e não pode ficar no vácuo.
     calar = ("humano", "fechado", "ignorado") + (("conhecido",) if s.contato_conhecido_modo == "silencio" else ())
     if conv["status"] in calar:
+        if conv["status"] != "ignorado":
+            _esperando_equipe(cid)  # se ninguém da equipe responder em 20 min, a Dani assume
         log.info("Contato %s com status %s; robô calado", cid, conv["status"])
         return  # equipe já está com o lead
     status_antes = conv["status"]
@@ -823,6 +832,8 @@ async def _atender(cid: str, msgs: list[dict]):
         db.salvar_conversa(cid, status="cliente")
 
     conteudo, foi_audio = await _montar_conteudo(msgs)
+    if nota_extra:
+        conteudo.insert(1, {"type": "text", "text": nota_extra})
     if conv["fluxo"] == "rcpcc":
         nota_origem = (f"[sistema: lead veio do anúncio de revisão bancária ({conv['origem']}) - use o fluxo RCPCC. "
                        "O assunto já é dívida/contrato com banco: não pergunte de qual anúncio ou assunto veio.]")
@@ -885,10 +896,131 @@ async def _atender(cid: str, msgs: list[dict]):
     if novo == "humano" and atual != "humano":
         # a Dani acabou de passar para a equipe: não responde ao "obrigado" nem volta antes da pausa
         extra["pausado_ate"] = time.time() + _pausa_horas(cid) * 3600
+    # a Dani acabou de transferir: o relógio dos 20 min começa (se ninguém da equipe aparecer, ela retoma)
+    extra["aguardando_desde"] = time.time() if novo == "humano" and atual != "humano" else 0
     db.salvar_conversa(cid, mensagens=historico, status=novo,
                        ultimo_contato=time.time(), followups=0, followup_em=0, **extra)
     if "encerrar" in ctx.eventos:
         await digisac.encerrar_ticket(cid)
+
+
+def _esperando_equipe(cid: str) -> None:
+    """Contato escreveu e quem responde é a equipe: marca desde quando ele espera (só a 1ª mensagem conta)."""
+    if not (db.get_conversa(cid).get("aguardando_desde") or 0):
+        db.salvar_conversa(cid, aguardando_desde=time.time())
+
+
+_SO_AGRADECIMENTO = re.compile(
+    r"^[\W_]*((ok|okay|blz|beleza|obrigad[oa]s?|obg|muito obrigad[oa]|valeu|vlw|certo|t[aá] bom|t[aá] certo|entendi|"
+    r"combinado|perfeito|show|top|fico no aguardo|aguardo|de nada)[\W_]*)*$", re.I)
+
+
+def _so_agradecimento(m: dict) -> bool:
+    """Mensagem que não pede resposta ("ok", "obrigado", emoji, figurinha)."""
+    if m.get("type") == "sticker":
+        return True
+    if m.get("type") not in ("chat", "text", None):
+        return False
+    return bool(_SO_AGRADECIMENTO.match((m.get("text") or "").strip()))
+
+
+def _transcricao(msgs: list[dict], dani: str | None) -> str:
+    """Conversa recente (do Digisac, da mais nova para a mais antiga) em texto, da mais antiga para a mais nova."""
+    linhas = []
+    for x in reversed(msgs[:15]):
+        quem = ("contato" if not x.get("isFromMe") else "Dani" if dani and x.get("userId") == dani else "equipe")
+        marca = comandos._MARCAS.get(x.get("type"), "")
+        texto = (x.get("text") or "").strip().replace("\n", " ")[:300]
+        quando = comandos._quando(x.get("timestamp") or x.get("createdAt"))
+        linhas.append(" ".join(p for p in (quando, f"{quem}:", marca, texto) if p))
+    return "\n".join(linhas)
+
+
+async def _loop_assumir():
+    """A cada minuto: quem está esperando a equipe há mais de 20 min passa a ser atendido pela Dani."""
+    while True:
+        try:
+            await _rodar_assumir()
+        except Exception:
+            log.exception("Erro na regra dos 20 minutos")
+        await asyncio.sleep(60)
+
+
+async def _rodar_assumir() -> int:
+    s = settings()
+    if not s.assumir_apos_minutos:
+        return 0
+    n = 0
+    for c in db.aguardando_equipe(time.time() - s.assumir_apos_minutos * 60):
+        try:
+            n += await _dani_assume(c["contact_id"])
+        except Exception:
+            log.exception("Dani não conseguiu assumir %s", c["contact_id"])
+            db.salvar_conversa(c["contact_id"], aguardando_desde=0)  # não fica tentando para sempre
+    return n
+
+
+async def _dani_assume(cid: str) -> int:
+    """Ninguém da equipe respondeu o contato em 20 min (ou não apareceu depois da transferência): a Dani assume.
+    Devolve 1 se assumiu, 0 se não precisava (a equipe respondeu, foi só um "obrigado", etc.)."""
+    async with _locks.setdefault(cid, asyncio.Lock()):
+        conv = db.get_conversa(cid)
+        desde = conv.get("aguardando_desde") or 0
+        if not desde:
+            return 0
+        if conv["status"] == "ignorado" or cid == db.kv_get("contato_advogado"):
+            db.salvar_conversa(cid, aguardando_desde=0)
+            return 0
+        msgs = await digisac.listar_mensagens(cid, 25)
+        if not isinstance(msgs, list):
+            return 0  # Digisac fora: tenta no próximo minuto
+        dani = db.kv_get("dani_user_id")
+        reais = [x for x in msgs if x.get("type") != "ticket" and not x.get("isComment")]
+        pendentes = []
+        for x in reais:  # da mais nova para a mais antiga, até a última mensagem nossa (resposta automática não conta)
+            if x.get("isFromMe") and not x.get("isFromBot"):
+                break
+            if not x.get("isFromMe"):
+                pendentes.append(x)
+        pendentes.reverse()
+        ultima_nossa = next((x for x in reais if x.get("isFromMe") and not x.get("isFromBot")), None)
+        if not pendentes:
+            if ultima_nossa is not None and (not dani or ultima_nossa.get("userId") != dani):
+                db.salvar_conversa(cid, aguardando_desde=0)  # a equipe respondeu (o aviso do Digisac se perdeu)
+                return 0
+            # a Dani transferiu e ninguém apareceu: ela retoma, no máximo uma vez por dia sem o contato escrever
+            if time.time() - float(db.kv_get(f"assumiu_sem_pergunta:{cid}") or 0) < 86400:
+                db.salvar_conversa(cid, aguardando_desde=0)
+                return 0
+            db.kv_set(f"assumiu_sem_pergunta:{cid}", str(time.time()))
+        elif all(_so_agradecimento(x) for x in pendentes):
+            db.salvar_conversa(cid, aguardando_desde=0)  # "ok", "obrigado": não pede resposta
+            return 0
+        minutos = round((time.time() - desde) / 60)
+        lead = db.get_lead(cid)
+        cliente = lead.get("_perfil") in ("cliente", "parceiro") or conv["status"] in ("fechado", "cliente",
+                                                                                       "conhecido")
+        pergunta = ("responda o que o contato mandou por último" if pendentes else
+                    "o contato não escreveu de novo: retome de onde parou, numa mensagem curta, oferecendo adiantar "
+                    "o atendimento")
+        nota = (f"[sistema: o contato está há {minutos} min esperando a equipe e ninguém respondeu. Pela regra do "
+                "escritório, você ASSUME a conversa agora. Conversa recente no WhatsApp (inclui o que a equipe "
+                f"escreveu, que você não viu):\n{_transcricao(reais, dani)}\n"
+                f"Como agir: {pergunta}. Se ainda não se apresentou nesta conversa, diga que é a "
+                f"{settings().nome_assistente}, assistente virtual do escritório, e que vai ajudar enquanto a equipe "
+                "termina outro atendimento. Nunca diga que a equipe esqueceu, sumiu ou demorou. Não contradiga nem "
+                "refaça o que a equipe já disse ou combinou: valores, prazos e decisões que a equipe tratou, anote e "
+                "diga que a equipe confirma. Se pela conversa for cliente do escritório (processo ou caso em "
+                "andamento), siga o MODO CLIENTE/PARCEIRO.]")
+        db.salvar_conversa(cid, status="cliente" if cliente else "triagem", pausado_ate=0, aguardando_desde=0,
+                           followups=0, followup_em=0)
+        db.kv_set(f"dani_assumiu:{cid}", str(time.time()))
+        ids = {x.get("id") for x in pendentes}
+        pendentes += [x for x in _pendentes.pop(cid, []) if x.get("id") not in ids]
+        log.info("Regra dos %s min: Dani assumiu %s (esperando há %s min, %s mensagem(ns) sem resposta)",
+                 settings().assumir_apos_minutos, cid, minutos, len(pendentes))
+        await _atender(cid, pendentes, nota_extra=nota)
+        return 1
 
 
 def _pausa_horas(cid: str) -> int:
