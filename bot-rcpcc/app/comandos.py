@@ -32,7 +32,8 @@ from .config import settings
 
 log = logging.getLogger("comandos")
 
-SESSAO = 30 * 60   # depois de uma ordem, as próximas mensagens do advogado em 30 min continuam a conversa
+SESSAO = 12 * 3600  # a conversa com o advogado guarda o contexto por 12 horas
+SEM_RESPOSTA = "[SEM RESPOSTA]"
 CAMPOS_CONTRATANTE = {"nome_completo": "nome completo", "cpf": "CPF", "rg": "RG", "estado_civil": "estado civil",
                       "profissao": "profissão", "endereco_com_cep": "endereço com CEP", "email": "e-mail"}
 
@@ -271,6 +272,22 @@ TOOLS = [{
     "input_schema": {"type": "object", "additionalProperties": False, "required": ["contact_id"], "properties": {
         "contact_id": {"type": "string", "description": "contact_id do cliente (buscar_cliente)"},
         "primeiro_vencimento": _n("string", "Data da 1ª parcela (ou da entrada), DD/MM/AAAA, se o advogado disse")}},
+}, {
+    "name": "aprovar_e_enviar",
+    "description": "Aprova o contrato pelo WhatsApp (o mesmo que o botão 'Aprovar e enviar' da página) e manda "
+                   "para assinatura no ZapSign. Use quando o advogado mandar enviar ao cliente: 'pode mandar', "
+                   "'aprovado', 'manda pro Fulano assinar'.",
+    "input_schema": {"type": "object", "additionalProperties": False, "required": ["contact_id"], "properties": {
+        "contact_id": {"type": "string", "description": "contact_id do cliente (buscar_cliente)"},
+        "primeiro_vencimento": _n("string", "Data da 1ª parcela, DD/MM/AAAA, se o advogado disse")}},
+}, {
+    "name": "enviar_link_assinatura",
+    "description": "Manda ao cliente, pelo WhatsApp do escritório, o link de assinatura que o advogado criou à mão "
+                   "no ZapSign ('Dani, manda este link pro Fulano: https://...').",
+    "input_schema": {"type": "object", "additionalProperties": False, "required": ["contact_id", "link"],
+                     "properties": {
+                         "contact_id": {"type": "string", "description": "contact_id do cliente (buscar_cliente)"},
+                         "link": {"type": "string", "description": "Link de assinatura do cliente, completo"}}},
 }]
 
 
@@ -289,7 +306,8 @@ def _system() -> str:
 Hoje é {_hoje_txt()}.
 Hoje você sabe: preparar o contrato de honorários de um cliente que ele fechou e mandar para assinatura \
 (preparar_contrato), corrigir honorários ou dados de um contrato em andamento (preparar_contrato com \
-so_corrigir) e refazer as minutas com link de aprovação novo (refazer_contrato). Você TEM acesso ao Digisac: acha o cliente pelo nome (buscar_cliente) e lê a conversa dele \
+so_corrigir), refazer as minutas com link de aprovação novo (refazer_contrato), aprovar e enviar para assinatura \
+(aprovar_e_enviar) e mandar ao cliente um link de assinatura feito à mão (enviar_link_assinatura). Você TEM acesso ao Digisac: acha o cliente pelo nome (buscar_cliente) e lê a conversa dele \
 (ler_conversa). Mensagens marcadas como "do lead" são do advogado; fotos e PDFs que ele mandar são documentos do \
 cliente (RG, CNH, comprovante de endereço): leia os dados deles.
 Regras:
@@ -325,6 +343,11 @@ dia dos meses seguintes. Não há campo para outros detalhes de pagamento. \
 desistir, basta ele não aprovar ou tocar "Não aprovar" na página. \
 Depois de uma correção com so_corrigir em contrato cujas minutas já foram ao advogado, chame refazer_contrato para \
 ele receber as minutas certas.
+- "Pode mandar", "aprovado", "manda pro Fulano assinar": aprovar_e_enviar. Se o ZapSign recusar por falta do \
+Plano de API, o PDF final já foi ao WhatsApp dele para subir à mão; quando ele mandar o link do cliente, use \
+enviar_link_assinatura.
+- Você atende o advogado a qualquer hora. Se a mensagem dele não pedir nada (só "ok", "obrigado", emoji, ou uma \
+resposta a um aviso seu que não exige ação), responda exatamente {SEM_RESPOSTA} e nada mais.
 - Não peça confirmação antes de chamar a ferramenta: ele já mandou fazer, e a página de aprovação é a conferência \
 final.
 - Responda curto, em português, sem enrolação: o que você fez e o que acontece em seguida.
@@ -558,6 +581,47 @@ async def _refazer(a: dict) -> dict:
                    "anterior no ZapSign para o cliente não assinar os dois." if ja_foi else ""))}
 
 
+async def _aprovar(a: dict) -> dict:
+    """"Dani, pode mandar pro Fulano": aprova pelo WhatsApp, como o botão da página de aprovação."""
+    cid = (a.get("contact_id") or "").strip()
+    if not cid or not (db.get_lead(cid).get("contratante") or {}).get("nome_completo"):
+        return {"ok": False, "erro": "Esse contato não tem contrato em andamento. Busque o cliente (buscar_cliente)."}
+    venc = None
+    if a.get("primeiro_vencimento") and not (venc := _data(a["primeiro_vencimento"])):
+        return {"ok": False, "erro": "Data da 1ª parcela inválida ou já passou: use DD/MM/AAAA, de hoje em diante."}
+    r = await assinatura.aprovar_pelo_whatsapp(cid, venc)
+    if r.get("ok"):
+        return {"ok": True, "instrucao": "Enviado ao ZapSign: o cliente recebeu o link pelo WhatsApp e o advogado "
+                                         "recebeu o link dele para assinar pelo escritório. Diga isso em 1 linha."}
+    if r.get("sem_plano_api"):
+        return {"ok": False, "erro": r["erros"][0], "instrucao": (
+            "Explique em 2 ou 3 linhas: o ZapSign só envia sozinho com o Plano de API; o PDF final (contrato + "
+            "procuração) já está no WhatsApp dele com o passo a passo; ele sobe no ZapSign, e quando mandar o link "
+            "do cliente você envia ao cliente na hora.")}
+    return {"ok": False, "erro": "; ".join(r.get("erros") or ["falha ao aprovar"]),
+            "instrucao": "Diga o que faltou; ele pode corrigir pela página de aprovação ou mandando o dado."}
+
+
+async def _enviar_link(a: dict) -> dict:
+    """Manda ao cliente o link de assinatura que o advogado gerou no ZapSign à mão."""
+    cid = (a.get("contact_id") or "").strip()
+    link = (a.get("link") or "").strip()
+    lead = db.get_lead(cid) if cid else {}
+    c = lead.get("contratante") or {}
+    if not c.get("nome_completo"):
+        return {"ok": False, "erro": "Esse contato não tem contrato em andamento. Busque o cliente (buscar_cliente)."}
+    if not re.fullmatch(r"https://\S+", link):
+        return {"ok": False, "erro": "Link inválido: mande o link completo do ZapSign (começa com https://)."}
+    rep = documentos.representante(c)
+    primeiro = ((rep or {}).get("nome_completo") or c["nome_completo"]).split(" ")[0].title()
+    texto = (f"Prontinho, {primeiro}! Aqui está o link para assinar o contrato e a procuração pelo celular:\n{link}"
+             "\n\nÉ só abrir, conferir os dados e assinar na tela. Qualquer dúvida, me chama aqui.")
+    await digisac.enviar_texto(cid, texto, db.get_conversa(cid).get("service_id"))
+    assinatura.marcar_enviado_a_mao(cid, link)
+    log.info("Link de assinatura enviado à mão para %s", cid)
+    return {"ok": True, "instrucao": f"Diga em 1 linha que o link foi para {primeiro} pelo WhatsApp do escritório."}
+
+
 # ------------------------------------------------------------------ conversa com o advogado
 def _guardar(messages: list[dict], maximo: int = 30) -> list[dict]:
     """Histórico da sessão: sem imagens/PDFs (pesados), no máximo `maximo` mensagens, sempre começando numa mensagem
@@ -591,7 +655,7 @@ async def processar(cid: str, conteudo: list[dict], service_id: str | None = Non
     from . import agent  # import tardio: agent é pesado e importa outros módulos
     s = settings()
     sessao = _sessao()
-    if not sessao and not chamou_a_dani(conteudo):
+    if not sessao and s.comandos_so_com_nome and not chamou_a_dani(conteudo):
         trecho = " ".join(b.get("text", "") for b in conteudo if b.get("type") == "text")[-120:]
         log.info("Mensagem do advogado sem chamar a Dani; ignorada: %s", trecho)
         return None
@@ -611,7 +675,8 @@ async def processar(cid: str, conteudo: list[dict], service_id: str | None = Non
         resultados = []
         for u in usos:
             fn = {"preparar_contrato": _preparar, "buscar_cliente": _buscar, "ler_conversa": _ler_conversa,
-                  "refazer_contrato": _refazer}.get(u.name)
+                  "refazer_contrato": _refazer, "aprovar_e_enviar": _aprovar,
+                  "enviar_link_assinatura": _enviar_link}.get(u.name)
             try:
                 out = await fn(u.input) if fn else {"erro": "ferramenta desconhecida"}
             except Exception as e:
@@ -622,8 +687,9 @@ async def processar(cid: str, conteudo: list[dict], service_id: str | None = Non
         messages.append({"role": "user", "content": resultados})
     db.kv_set("admin_sessao", json.dumps({"ate": time.time() + SESSAO, "hist": _guardar(agent._sem_thinking(messages))},
                                          ensure_ascii=False))
-    if texto:
-        await digisac.enviar_texto(cid, texto, service_id)
+    if SEM_RESPOSTA in texto or not texto.strip():
+        return None
+    await digisac.enviar_texto(cid, texto, service_id)
     return texto
 
 

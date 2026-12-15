@@ -69,6 +69,11 @@ Do número configurado em `ADVOGADO_WHATSAPP`, escreva para o WhatsApp do escrit
 - Refazer: "Dani, refaz o contrato do João" gera minutas novas no modelo atual e um link de aprovação novo (o anterior
   deixa de valer). Pelo navegador: `/refazer-contrato?secret=...&contact_id=...&vencimento=DD/MM/AAAA`.
 - Pagamento: o contrato diz PIX na chave CNPJ do escritório (ou boleto/cartão, se o escritório emitir).
+- Aprovar pelo WhatsApp: "Dani, pode mandar pro João" (o mesmo que o botão da página).
+- ZapSign sem Plano de API (HTTP 402): o contrato e a procuração finais vão num PDF só ao seu WhatsApp; suba no
+  ZapSign pelo app e mande "Dani, manda este link pro João: https://..." para ela entregar ao cliente.
+- A Dani responde ao advogado a qualquer hora, sem precisar começar com "Dani" (`COMANDOS_SO_COM_NOME=true` volta
+  a exigir), e guarda o contexto da conversa por 12 horas.
 - A Dani escreve ao cliente pelo número do escritório. Se faltarem dados (CPF, RG, endereço...), ela mesma pede e, com
   eles, você recebe as minutas e o link de aprovação. Com os dados completos (ou "eu preencho"), o link vem na hora.
 - Aprovando no link, o contrato vai para o ZapSign, a Dani manda o link de assinatura ao cliente e você recebe no

@@ -232,6 +232,15 @@ async def refazer_contrato(secret: str = "", contact_id: str = "", vencimento: s
     return await comandos._refazer({"contact_id": contact_id, "primeiro_vencimento": vencimento or None})
 
 
+@app.get("/enviar-contrato")
+async def enviar_contrato(secret: str = "", contact_id: str = "", vencimento: str = ""):
+    """Mesmo que "Dani, pode mandar pro Fulano": aprova e envia ao ZapSign (sem plano de API, o PDF final vai ao
+    WhatsApp do advogado para subir à mão). vencimento: DD/MM/AAAA (opcional)."""
+    if secret != settings().webhook_secret or not contact_id:
+        raise HTTPException(403)
+    return await comandos._aprovar({"contact_id": contact_id, "primeiro_vencimento": vencimento or None})
+
+
 @app.get("/teste-zapsign")
 async def teste_zapsign(secret: str = ""):
     """Confere o token do ZapSign e os dados do escritório que entram no contrato (sem mostrar valores)."""

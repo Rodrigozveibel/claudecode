@@ -93,6 +93,7 @@ class Settings(BaseSettings):
     escritorio_cidade: str = "Taubaté/SP"                # cidade da sede e do foro (ex.: Taubaté/SP)
     advogado_nome_completo: str = "RODRIGO ZVEIBEL GONÇALVES"
     nome_tratamento_advogado: str = "Dr. Rodrigo"   # como a Dani se refere a ele com o cliente que ele fechou
+    comandos_so_com_nome: bool = False   # true: a Dani só atende o advogado quando a mensagem começa com "Dani"
     comandos_advogado: bool = True    # o advogado dá ordens à Dani ("Dani, manda o contrato...") pelo WhatsApp
     advogado_oab: str = "OAB/SP 347.600"
     advogado_cpf: str = ""                            # opcional: entra na qualificação do contrato

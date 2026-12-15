@@ -61,6 +61,9 @@ def test_versao_final_sem_aviso_de_minuta_e_com_vencimento(monkeypatch, tmp_path
     assert not documentos.pendentes(blocos)
     assert documentos.pendentes(documentos.contrato(CONTRATANTE, "Banco X", 25000))  # minuta: sem vencimento
     assert "MINUTA" not in " ".join(b.texto for b in documentos.procuracao(CONTRATANTE, "Banco X", final=True))
+    for minuta in (documentos.contrato(CONTRATANTE, "Banco X", 25000), documentos.procuracao(CONTRATANTE, "Banco X"),
+                   documentos.procuracao(CONTRATANTE, "Banco X", tipo="extrajudicial")):
+        assert "MINUTA" not in " ".join(b.texto for b in minuta) and all(b.tipo != "aviso" for b in minuta)
 
 
 def test_abrir_o_link_nao_envia_nada_e_aprovar_envia(monkeypatch, tmp_path):
@@ -216,3 +219,49 @@ def test_extrajudicial_tambem_leva_procuracao_ao_zapsign(monkeypatch, tmp_path):
     r = asyncio.run(assinatura.aprovar(token, assinatura.ler_formulario(_form(tipo_servico="extrajudicial"))))
     assert r.get("ok") and log["anexos"] == ["Procuração - Maria Teste da Silva"]
     assert "o contrato e a procuração" in log["cliente"][0]
+
+
+def test_sem_plano_de_api_vai_o_pdf_final_ao_advogado_e_o_link_a_mao(monkeypatch, tmp_path):
+    import io
+    from pypdf import PdfReader
+    from app import comandos
+    _cfg(monkeypatch, tmp_path)
+    log = _mocks(monkeypatch)
+    arquivos = []
+
+    async def sem_plano(*a): raise zapsign.SemPlanoAPI("HTTP 402")
+    async def arquivo(n, dados, mime, nome, legenda=""): arquivos.append((n, nome, dados)); return {}
+    monkeypatch.setattr(zapsign, "criar_documento", sem_plano)
+    monkeypatch.setattr(digisac, "enviar_arquivo_numero", arquivo)
+    db.salvar_lead("m1", {"contratante": CONTRATANTE, "banco": "Banco Fictício S.A.", "tipo_servico": "extrajudicial"},
+                   None, None)
+    db.get_conversa("m1")
+    # "Dani, pode mandar pra Maria": aprova pelo WhatsApp com os dados da página
+    r = asyncio.run(comandos._aprovar({"contact_id": "m1", "primeiro_vencimento": "10/01/2099"}))
+    assert not r["ok"] and "Plano de API" in r["erro"]
+    (n, nome, pdf), = arquivos
+    assert n == "5512900000000" and nome == "contrato-e-procuracao-maria.pdf"
+    txt = " ".join(" ".join(p.extract_text() for p in PdfReader(io.BytesIO(pdf)).pages).split())
+    assert "CONTRATO DE PRESTAÇÃO" in txt and "PROCURAÇÃO" in txt and "MINUTA" not in txt
+    assert "entrada, com vencimento em 10/01/2099" in txt  # a data dada na ordem
+    assert any("Contrato de Maria Teste da Silva pronto para assinar" in t and "Dani, manda este link pro Maria" in t
+               for t in log["advogado"])
+    assert log["cliente"] == [] and assinatura.situacao("m1") == "pendente"  # nada foi ao cliente
+    # o advogado sobe no ZapSign e manda o link: a Dani entrega ao cliente
+    assert not asyncio.run(comandos._enviar_link({"contact_id": "m1", "link": "zapsign.com/x"}))["ok"]
+    r = asyncio.run(comandos._enviar_link({"contact_id": "m1", "link": "https://app.zapsign.com.br/verificar/abc"}))
+    assert r["ok"] and "https://app.zapsign.com.br/verificar/abc" in log["cliente"][0]
+    assert log["cliente"][0].startswith("Prontinho, Maria!") and assinatura.situacao("m1") == "enviado_manual"
+    assert "já foi enviado" in asyncio.run(comandos._aprovar({"contact_id": "m1"}))["erro"]
+
+
+def test_aprovar_pelo_whatsapp_com_plano_envia(monkeypatch, tmp_path):
+    from app import comandos
+    _cfg(monkeypatch, tmp_path)
+    log = _mocks(monkeypatch)
+    db.salvar_lead("w1", {"contratante": CONTRATANTE, "banco": "Banco Fictício S.A."}, None, None)
+    db.get_conversa("w1")
+    assert not asyncio.run(comandos._aprovar({"contact_id": "sem-contrato"}))["ok"]
+    r = asyncio.run(comandos._aprovar({"contact_id": "w1", "primeiro_vencimento": "10/01/2099"}))
+    assert r["ok"] and len(log["docs"]) == 1 and "Prontinho, Maria" in log["cliente"][0]
+    assert assinatura.situacao("w1") == "enviado"

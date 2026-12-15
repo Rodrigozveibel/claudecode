@@ -48,8 +48,9 @@ def test_so_responde_quando_chamam_a_dani():
         assert not comandos.chamou_a_dani([{"type": "text", "text": t}]), t
 
 
-def test_mensagem_comum_do_advogado_nao_chama_o_claude(monkeypatch, tmp_path):
+def test_com_trava_do_nome_mensagem_comum_nao_chama_o_claude(monkeypatch, tmp_path):
     _cfg(monkeypatch, tmp_path)
+    monkeypatch.setenv("COMANDOS_SO_COM_NOME", "true"); config.settings.cache_clear()
     log = _mocks(monkeypatch)
     agent._client = None
     monkeypatch.setattr(agent, "client", lambda: (_ for _ in ()).throw(AssertionError("não devia chamar")))
@@ -122,6 +123,8 @@ def test_ordem_completa_pelo_whatsapp(monkeypatch, tmp_path):
               {"type": "tool_use", "id": "tu1", "name": "preparar_contrato", "input": ARGS}], "tool_use"),
         _msg([{"type": "text", "text": "Pronto! Pedi ao João os dados que faltam."}], "end_turn"),
         _msg([{"type": "text", "text": "Combinado."}], "end_turn"),
+        _msg([{"type": "text", "text": "[SEM RESPOSTA]"}], "end_turn"),
+        _msg([{"type": "text", "text": "Tiro, sim."}], "end_turn"),
     ]
 
     def handler(req):
@@ -134,7 +137,8 @@ def test_ordem_completa_pelo_whatsapp(monkeypatch, tmp_path):
     assert asyncio.run(comandos.processar("adv", ordem)) == "Pronto! Pedi ao João os dados que faltam."
     assert log["contato"] == [("adv", "Pronto! Pedi ao João os dados que faltam.")]
     assert {x["name"] for x in corpos[0]["tools"]} == {"buscar_cliente", "ler_conversa", "preparar_contrato",
-                                                          "refazer_contrato"}
+                                                          "refazer_contrato", "aprovar_e_enviar",
+                                                          "enviar_link_assinatura"}
     assert "Dr. Rodrigo" in corpos[0]["system"] and "NUNCA peça o telefone" in corpos[0]["system"]
     assert corpos[1]["messages"][2]["content"][0]["type"] == "tool_result"
     # dentro da sessão, a próxima mensagem continua a conversa mesmo sem "Dani"
@@ -142,6 +146,13 @@ def test_ordem_completa_pelo_whatsapp(monkeypatch, tmp_path):
     hist = corpos[2]["messages"]
     assert hist[0]["content"][0]["text"].startswith("Dani, manda") and hist[-1]["content"][0]["text"] == "valeu"
     assert all(b.get("type") != "thinking" for m in hist for b in m["content"] if isinstance(b, dict))
+    # "ok" sem pedido: a Dani não responde nada
+    assert asyncio.run(comandos.processar("adv", [{"type": "text", "text": "ok"}])) is None
+    assert len(log["contato"]) == 2
+    # 24 horas: sem sessão e sem dizer "Dani", ela atende mesmo assim (áudio da meia-noite)
+    db.kv_set("admin_sessao", "{}")
+    audio = [{"type": "text", "text": "[áudio do lead, transcrito]: e está tudo ok, só tira da minuta aquela parte"}]
+    assert asyncio.run(comandos.processar("adv", audio)) == "Tiro, sim."
     agent._client = None
 
 
@@ -396,8 +407,9 @@ def test_refazer_contrato_manda_minutas_novas_e_link_novo(monkeypatch, tmp_path)
 
 
 def test_data_combinada():
-    from datetime import date, timedelta
-    hoje = date.today()
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    hoje = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
     assert comandos._data((hoje + timedelta(days=1)).strftime("%d/%m/%Y")) == (hoje + timedelta(days=1)).isoformat()
     assert comandos._data(hoje.isoformat()) == hoje.isoformat()
     assert comandos._data("01/01/2000") is None and comandos._data("32/13/2027") is None and comandos._data("") is None

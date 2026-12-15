@@ -1,6 +1,7 @@
 """Assinatura digital pelo ZapSign (API REST v1, autenticação Bearer).
 
-Só funciona em plano do ZapSign com acesso à API. O token fica na variável ZAPSIGN_API_TOKEN do Railway.
+Só funciona em plano do ZapSign com acesso à API (sem ele, HTTP 402 e o PDF final vai ao advogado para subir à mão).
+O token fica na variável ZAPSIGN_API_TOKEN do Railway.
 O link de assinatura é enviado pela própria Dani no WhatsApp (o ZapSign não manda e-mail nem WhatsApp).
 """
 from __future__ import annotations
@@ -13,6 +14,10 @@ import httpx
 from .config import settings
 
 log = logging.getLogger("zapsign")
+
+
+class SemPlanoAPI(RuntimeError):
+    """O ZapSign recusou (HTTP 402): a conta não tem plano com acesso à API em produção."""
 
 
 def configurado() -> bool:
@@ -54,6 +59,8 @@ async def criar_documento(nome: str, pdf: bytes, signatarios: list[dict], extern
              "external_id": external_id, "signers": signatarios}
     async with _client() as c:
         r = await c.post("/docs/", json=corpo)
+    if r.status_code == 402:
+        raise SemPlanoAPI(f"ZapSign sem plano de API (HTTP 402): {r.text[:300]}")
     if r.status_code >= 300:
         raise RuntimeError(f"ZapSign recusou o documento (HTTP {r.status_code}): {r.text[:300]}")
     return r.json()

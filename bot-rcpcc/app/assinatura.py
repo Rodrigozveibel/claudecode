@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import html
+import io
 import json
 import logging
 import os
@@ -192,11 +193,74 @@ async def aprovar(token: str, f: dict) -> dict:
     _salvar(token, a)
     try:
         return await _enviar(token, a, cid, f)
+    except zapsign.SemPlanoAPI:
+        log.warning("ZapSign sem plano de API: contrato de %s vai ao advogado para subir à mão", cid)
+        a["status"] = "pendente"
+        _salvar(token, a)
+        return {"erros": [SEM_PLANO], "sem_plano_api": True}
     except Exception as e:
         log.exception("Falha ao enviar contrato de %s para o ZapSign", cid)
         a["status"] = "pendente"
         _salvar(token, a)
         return {"erros": [f"Não consegui enviar ao ZapSign: {e}"[:400]]}
+
+
+SEM_PLANO = ("O ZapSign recusou o envio automático: a conta ainda não tem o Plano de API (Equipe ou Enterprise). "
+             "Mandei no seu WhatsApp o contrato e a procuração finais num PDF só: suba no ZapSign pelo app ou pelo "
+             "site e mande o link do cliente para a Dani (\"Dani, manda este link pro Fulano: ...\").")
+
+
+async def aprovar_pelo_whatsapp(cid: str, vencimento_iso: str | None = None) -> dict:
+    """"Dani, pode mandar": aprova com os dados que estão na página de aprovação (e a data, se vier)."""
+    token = db.kv_get(f"aprov_cid:{cid}")
+    a = _carregar(token) if token else None
+    if a and a["status"] in ("enviado", "enviando", "assinado", "enviado_manual"):
+        return {"erros": [f"Esse contrato já foi enviado ({a['status']})."]}
+    if not a or a["status"] != "pendente" or time.time() - a["criado"] > VALIDADE:
+        token = criar_aprovacao(cid)
+    f = valores_iniciais(cid)
+    if vencimento_iso:
+        f["vencimento"] = vencimento_iso
+    return await aprovar(token, f)
+
+
+def _juntar_pdfs(*pdfs: bytes) -> bytes:
+    from pypdf import PdfReader, PdfWriter
+    w = PdfWriter()
+    for pdf in pdfs:
+        for pg in PdfReader(io.BytesIO(pdf)).pages:
+            w.add_page(pg)
+    saida = io.BytesIO()
+    w.write(saida)
+    return saida.getvalue()
+
+
+async def _mandar_para_subir_a_mao(cid: str, nome: str, quem_assina: str, pdf_c: bytes, pdf_p: bytes | None) -> None:
+    """Sem plano de API no ZapSign: o advogado recebe a versão final para subir no ZapSign pelo app."""
+    s = settings()
+    if not s.advogado_whatsapp:
+        return
+    pdf = _juntar_pdfs(pdf_c, pdf_p) if pdf_p else pdf_c
+    primeiro = nome.split(" ")[0].lower()
+    await digisac.enviar_arquivo_numero(s.advogado_whatsapp, pdf, "application/pdf",
+                                        f"contrato-e-procuracao-{primeiro}.pdf", f"Versão final - {nome}")
+    await digisac.enviar_texto_numero(
+        s.advogado_whatsapp,
+        f"*Contrato de {nome} pronto para assinar*\nO ZapSign recusou o envio automático porque a conta ainda não "
+        "tem o Plano de API. Por enquanto, à mão:\n"
+        "1. Abra o ZapSign (app ou site) > Novo documento > envie o PDF acima.\n"
+        f"2. Signatários: {quem_assina} e você.\n"
+        f"3. Copie o link de assinatura do cliente e me mande: *Dani, manda este link pro "
+        f"{quem_assina.split(' ')[0].title()}:* (cole o link)")
+
+
+def marcar_enviado_a_mao(cid: str, link_cliente: str) -> None:
+    token = db.kv_get(f"aprov_cid:{cid}")
+    a = (_carregar(token) if token else None) or {"cid": cid, "criado": time.time()}
+    a.update(status="enviado_manual", enviado=time.time(), links=[link_cliente])
+    token = token or secrets.token_urlsafe(24)
+    _salvar(token, a)
+    db.kv_set(f"aprov_cid:{cid}", token)
 
 
 async def _enviar(token: str, a: dict, cid: str, f: dict) -> dict:
@@ -242,7 +306,11 @@ async def _enviar(token: str, a: dict, cid: str, f: dict) -> dict:
     pelo_escritorio = advogado_signatario()  # o advogado assina pelo escritório; o link vai ao WhatsApp dele
     sigs.append(zapsign.signatario(pelo_escritorio, None, s.zapsign_email_escritorio or None,
                                    email_automatico=bool(s.zapsign_email_escritorio)))
-    doc = await zapsign.criar_documento(f"Contrato de honorários - {nome}", pdf_c, sigs, cid)
+    try:
+        doc = await zapsign.criar_documento(f"Contrato de honorários - {nome}", pdf_c, sigs, cid)
+    except zapsign.SemPlanoAPI:
+        await _mandar_para_subir_a_mao(cid, nome, quem_assina, pdf_c, pdf_p)
+        raise
     docs = [doc["token"]]
     links = [zapsign.link_do_signatario(doc, quem_assina)]
     if pdf_p and not await zapsign.anexar(doc["token"], f"Procuração - {nome}", pdf_p):
@@ -371,7 +439,7 @@ def pagina_aprovacao(token: str, f: dict | None = None, erros: list[str] | None 
     a = _carregar(token)
     if not a or time.time() - a["criado"] > VALIDADE:
         return pagina_aviso("Link expirado", "Este link de aprovação não existe mais. Envie o contrato manualmente.")
-    if a["status"] == "enviado" or a["status"] == "assinado":
+    if a["status"] in ("enviado", "assinado", "enviado_manual"):
         return pagina_aviso("Já enviado", f"O contrato de {a.get('nome', 'cliente')} já foi enviado para assinatura.")
     if a["status"] == "nao_aprovado":
         return pagina_aviso("Não aprovado", "Você marcou este contrato como não aprovado. Nada foi enviado.")
@@ -401,8 +469,8 @@ def pagina_aprovacao(token: str, f: dict | None = None, erros: list[str] | None 
                       f"<div><label for='parcelas'>Parcelas (até {max_parc})</label><input id='parcelas' "
                       f"name='parcelas' inputmode='numeric' value='{e('parcelas')}'></div>")
     corpo = f"""<h1>Aprovar contrato</h1>
-<p>Confira os dados. Ao aprovar, o contrato e a procuração, com o mesmo texto das minutas que você recebeu, sem o
-aviso de minuta, vão para o ZapSign, a Dani manda o link de assinatura ao cliente e você recebe no WhatsApp o seu
+<p>Confira os dados. Ao aprovar, o contrato e a procuração, com o mesmo texto das minutas que você recebeu,
+vão para o ZapSign, a Dani manda o link de assinatura ao cliente e você recebe no WhatsApp o seu
 link para assinar pelo escritório.</p>{sem_zap}{erro}
 <form method='post' action='/aprovar/{html.escape(token)}'>
 <div class='card'><label for='tipo_servico'>Tipo de serviço</label><select id='tipo_servico' name='tipo_servico'>

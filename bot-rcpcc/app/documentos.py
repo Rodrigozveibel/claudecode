@@ -635,7 +635,8 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
              final: bool = False, tipo: str | None = None, processo: str | None = None,
              hon: dict | None = None) -> list[Bloco]:
     """Contrato de honorários no modelo do escritório ("Este contrato em 1 minuto" + cláusulas com "Em resumo").
-    final=True: versão para assinatura (sem o aviso de minuta). tipo: revisional | defesa_execucao | extrajudicial
+    final: só compatibilidade (minuta e versão final têm o mesmo texto, sem aviso de minuta).
+    tipo: revisional | defesa_execucao | extrajudicial
     (na extrajudicial sai tudo o que é de processo). hon: honorários validados pelo advogado para o caso."""
     s = settings()
     tipo = tipo if tipo in SERVICOS else "revisional"
@@ -769,7 +770,6 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
                    if judicial else "")
 
     blocos = [
-        Bloco("aviso", "MINUTA GERADA AUTOMATICAMENTE - REVISAR ANTES DE ENVIAR PARA ASSINATURA"),
         Bloco("titulo", "CONTRATO DE PRESTAÇÃO DE SERVIÇOS ADVOCATÍCIOS E HONORÁRIOS"),
         Bloco("resumo", "ESTE CONTRATO EM 1 MINUTO", [
             ["Quem contrata", quem],
@@ -883,7 +883,7 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
         Bloco("assinatura", _assinatura_cliente(c, "CONTRATANTE")),
         Bloco("assinatura", _assinatura_escritorio()),
     ]
-    return blocos[1:] if final else blocos
+    return blocos
 
 
 # ---------------------------------------------------------------- procuração (modelo do escritório)
@@ -919,7 +919,6 @@ def procuracao(c: dict, banco: str | None, final: bool = False, tipo: str | None
                f"reserva, os poderes ora conferidos, que se destinam especialmente à representação do OUTORGANTE "
                f"{fim}{_ponto(fim)}")
     blocos = [
-        Bloco("aviso", "MINUTA GERADA AUTOMATICAMENTE - REVISAR ANTES DE ENVIAR PARA ASSINATURA"),
         Bloco("titulo", "PROCURAÇÃO"),
         Bloco("texto", f"**OUTORGANTE:** {_qualif_cliente(c)}."),
         Bloco("texto", f"**OUTORGADO{'S' if varios else ''}:** {outorgados}."),
@@ -930,7 +929,7 @@ def procuracao(c: dict, banco: str | None, final: bool = False, tipo: str | None
         Bloco("centro", f"{cidade}, {data_extenso()}."),
         Bloco("assinatura", _assinatura_cliente(c, "OUTORGANTE")),
     ]
-    return blocos[1:] if final else blocos
+    return blocos
 
 
 def _declaracao_hipossuficiencia(c: dict) -> str:
@@ -963,7 +962,6 @@ def _procuracao_extrajudicial(c: dict, banco_up: str, lhe: str, outorgados: str,
                "ora conferidos, que se destinam especialmente à negociação extrajudicial das dívidas do OUTORGANTE "
                f"com **{banco_up}**{_ponto(banco_up)}")
     blocos = [
-        Bloco("aviso", "MINUTA GERADA AUTOMATICAMENTE - REVISAR ANTES DE ENVIAR PARA ASSINATURA"),
         Bloco("titulo", "PROCURAÇÃO"),
         Bloco("texto", f"**OUTORGANTE:** {_qualif_cliente(c)}."),
         Bloco("texto", f"**OUTORGADO{'S' if varios else ''}:** {outorgados}."),
@@ -971,7 +969,7 @@ def _procuracao_extrajudicial(c: dict, banco_up: str, lhe: str, outorgados: str,
         Bloco("centro", f"{cidade}, {data_extenso()}."),
         Bloco("assinatura", _assinatura_cliente(c, "OUTORGANTE")),
     ]
-    return blocos[1:] if final else blocos
+    return blocos
 
 
 def pendentes(blocos: list[Bloco]) -> bool:
