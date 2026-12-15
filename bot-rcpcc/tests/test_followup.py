@@ -51,11 +51,37 @@ def test_segundo_atrasado_empurra_o_terceiro():
 def test_mensagens_com_e_sem_nome():
     t, _ = followup.mensagem("triagem", 0, "Fulana Teste")
     assert t.startswith("Oi, Fulana!")
-    t, _ = followup.mensagem("oferta", 2, "")
-    assert t.startswith("Oi!")
+    t, _ = followup.mensagem("oferta", 1, "")
+    assert t.startswith("Bom dia!")
     for status, lista in followup.MENSAGENS.items():
-        assert len(lista) == followup.TOTAL, status
-        assert "encerrar" in lista[-1][0]
+        assert len(lista) == followup.TOTAL - (status in followup.COM_ALERTA), status
+    assert "encerrar" in followup.MENSAGENS["coleta_dados"][-1][0]
+    assert followup.mensagem("coleta_dados", 2, "Ana")[0].startswith("Oi, Ana! Vou encerrar os lembretes")
+
+
+def test_terceiro_follow_up_e_o_alerta_certo_para_o_caso():
+    m = lambda status, lead, nome="Fulana Teste": followup.mensagem(status, 2, nome, lead)[0]  # noqa: E731
+    # quer entrar com a ação (em dia, sem documentos): prescrição e provas
+    t = m("triagem", {"em_dia": True})
+    assert t.startswith("Olá, Fulana. Como não tive retorno nas últimas mensagens, estou encerrando o seu "
+                        "protocolo de atendimento inicial hoje.\n\nSó deixo um alerta importante")
+    assert "(prescrição e decadência)" in t and t.endswith("me responda por aqui para reabrirmos sua análise.")
+    assert m("triagem", {}, "").startswith("Olá. Como não tive retorno")
+    # sendo processado ou cobrado: bloqueio e revelia (vale mais que documentos/proposta)
+    for lead in ({"cobranca_judicial": True}, {"tipo_servico": "defesa_execucao"}, {"numero_processo": "1"},
+                 {"cobranca_administrativa": True}, {"em_dia": False}, {"inadimplente_desde": "03/2026"},
+                 {"em_dia": False, "proposta": {"x": 1}}):
+        t = m("oferta", lead)
+        assert t.startswith("Olá, Fulana. Diante da falta de retorno nas últimas tentativas"), lead
+        assert "(revelia)" in t and t.endswith("me avise ainda hoje."), lead
+    # já mandou documentos ou pediu orçamento: custo da demora
+    for status, lead in (("oferta", {"em_dia": True}), ("triagem", {"analise": {"legivel": True}}),
+                         ("reuniao", {"proposta": {"inicial": {}}})):
+        t = m(status, lead)
+        assert t.startswith("Oi, Fulana, tudo bem? Como não conseguimos avançar"), (status, lead)
+        assert t.endswith("é só me chamar!")
+    assert m("oferta", {}, "").startswith("Oi, tudo bem?")
+    assert followup.mensagem("triagem", 2, "Ana", {})[1] is None  # sem material na despedida
 
 
 def test_loop_envia_so_o_que_venceu(tmp_path, monkeypatch):

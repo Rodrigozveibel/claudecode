@@ -896,7 +896,8 @@ async def _rodar_followups(pasta, mimetypes) -> int:
         quando = followup.proximo_envio(n, c["ultimo_contato"], c["followup_em"] or 0, s.fuso)
         if quando is None or quando > agora:
             continue
-        texto, material = followup.mensagem(c["status"], n, db.get_lead(c["contact_id"]).get("nome") or "")
+        lead = db.get_lead(c["contact_id"])
+        texto, material = followup.mensagem(c["status"], n, lead.get("nome") or "", lead)
         try:  # um lead com erro não pode travar a fila dos outros
             await digisac.enviar_texto(c["contact_id"], texto, c["service_id"])
         except Exception:

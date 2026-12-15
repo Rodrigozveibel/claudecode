@@ -3,8 +3,8 @@
 Calendário (definido pelo Dr. Rodrigo):
   1º  2 horas depois do silêncio (se cair fora das 8h-21h, vai às 8h seguintes)
   2º  dia seguinte ao 1º, às 10h
-  3º  mesmo dia do 2º, às 16h: "ou vai ou racha". A Dani se despede e ENCERRA o chamado no Digisac (sai da fila).
-      Se o lead responder depois, ela retoma de onde parou.
+  3º  mesmo dia do 2º, às 16h: despedida com alerta (texto do Dr. Rodrigo, escolhido pelo caso; veja despedida()).
+      A Dani ENCERRA o chamado no Digisac (sai da fila). Se o lead responder depois, ela retoma de onde parou.
 
 "Silêncio" começa na última mensagem da Dani sem resposta. Se o lead responde, a régua recomeça do zero.
 Cada passo conta a partir do envio do passo anterior, então uma queda do servidor não acumula mensagens.
@@ -20,15 +20,14 @@ TOTAL = 3
 
 # Mensagens por etapa do funil. {nome} vira ", Fulana" (ou nada, se não souber o nome).
 # Material: prefixo de arquivo em knowledge/materiais enviado junto (opcional).
-# A última de cada lista é a despedida: depois dela o chamado é encerrado.
+# Leads (COM_ALERTA): 2 lembretes aqui; o 3º é a despedida com alerta de despedida(). Depois dela, o chamado é
+# encerrado. coleta_dados (cliente já fechado) tem a despedida própria como 3ª mensagem.
 MENSAGENS: dict[str, list[tuple[str, str | None]]] = {
     "triagem": [
         ("Oi{nome}! Conseguiu ver minha última mensagem? Se tiver uma foto do contrato ou um print do app do "
          "banco, pode me mandar que eu já adianto a análise.", None),
         ("Bom dia{nome}! Muitas vezes a cobrança acima da média só aparece quando alguém olha o contrato com calma. "
          "A análise inicial aqui é gratuita e sem compromisso. Podemos continuar?", None),
-        ("Oi{nome}! Como não tive retorno, vou encerrar o seu atendimento por aqui para não te incomodar. Se ainda "
-         "quiser a análise do seu contrato, é só responder esta mensagem que eu continuo de onde paramos.", None),
     ],
     "reuniao": [
         ("Oi{nome}! Conseguiu ver minha mensagem sobre a reunião online com o advogado? É gratuita e "
@@ -36,8 +35,6 @@ MENSAGENS: dict[str, list[tuple[str, str | None]]] = {
         ("Bom dia{nome}! Na reunião o advogado mostra o que pode ser questionado no seu contrato e explica os "
          "caminhos, inclusive a negociação com o banco. É pelo celular mesmo, uns 30 minutos. Prefere de manhã ou "
          "à tarde?", None),
-        ("Oi{nome}! Como não tive retorno, vou encerrar o seu atendimento por aqui. Se quiser marcar a reunião com "
-         "o advogado, é só responder esta mensagem.", None),
     ],
     "oferta": [
         ("Oi{nome}! Conseguiu ver a proposta? Se ficou alguma dúvida sobre os valores ou sobre como funciona, "
@@ -45,9 +42,6 @@ MENSAGENS: dict[str, list[tuple[str, str | None]]] = {
         ("Bom dia{nome}! A negociação com o banco é feita o tempo todo, antes e, se for necessário entrar com o "
          "processo, também durante ele: você não fica sozinho em nenhuma etapa. Para conhecer melhor o escritório, "
          "este é o nosso Instagram: https://www.instagram.com/rodrigozveibel/", "apresentacao"),
-        ("Oi{nome}! Como não tive retorno, entendo que agora não é o momento e vou encerrar o seu atendimento por "
-         "aqui. Só lembrando: os juros e encargos continuam correndo todo mês. Se decidir começar, é só responder "
-         "esta mensagem que eu retomo de onde paramos.", None),
     ],
     # cliente que o advogado fechou por fora e ainda não mandou os dados para o contrato
     "coleta_dados": [
@@ -61,6 +55,41 @@ MENSAGENS: dict[str, list[tuple[str, str | None]]] = {
 }
 
 STATUS_COM_FOLLOWUP = tuple(MENSAGENS)
+COM_ALERTA = ("triagem", "reuniao", "oferta")  # leads; quem já fechou (coleta_dados) mantém a despedida própria
+
+
+def _cobrado(lead: dict) -> bool:
+    """Está sendo processado ou cobrado: ação/execução, cobrança do banco ou parcelas atrasadas."""
+    return bool(lead.get("cobranca_judicial") or lead.get("tipo_servico") == "defesa_execucao"
+                or lead.get("numero_processo") or lead.get("cobranca_administrativa")
+                or lead.get("em_dia") is False or lead.get("inadimplente_desde"))
+
+
+def _avancou(lead: dict, status: str) -> bool:
+    """Já mandou documento (contrato analisado) ou pediu orçamento (recebeu proposta)."""
+    return bool(status == "oferta" or lead.get("analise") or lead.get("proposta") or lead.get("proposta_pdf_em"))
+
+
+def despedida(lead: dict, status: str, primeiro: str) -> tuple[str, str]:
+    """3º follow-up: (texto, qual). Ordem: cobrado/processado (risco de bloqueio e revelia) > já mandou documentos
+    ou pediu orçamento (custo da demora) > quer entrar com a ação (prescrição e provas)."""
+    if _cobrado(lead):
+        return (f"Olá{', ' + primeiro if primeiro else ''}. Diante da falta de retorno nas últimas tentativas, estou "
+                "finalizando este chamado no nosso sistema.\n\nAntes de encerrar, preciso alertar que, em processos "
+                "judiciais, a falta de manifestação dentro do prazo legal faz o processo correr sem a sua defesa "
+                "(revelia) e pode resultar em bloqueio de contas bancárias, restrições ou penhora de bens. Caso queira "
+                "evitar esse cenário e assumir o controle da situação, me avise ainda hoje.", "cobrado")
+    if _avancou(lead, status):
+        return (f"Oi{', ' + primeiro if primeiro else ''}, tudo bem? Como não conseguimos avançar após as últimas "
+                "mensagens, vou encerrar seu atendimento por aqui para liberar a agenda do escritório.\n\nLembre-se "
+                "apenas que, na Justiça, o tempo joga contra quem espera e a demora costuma tornar o problema mais "
+                "caro e difícil de resolver. Se quiser retomar antes que a situação se agrave, é só me chamar!",
+                "avancou")
+    return (f"Olá{', ' + primeiro if primeiro else ''}. Como não tive retorno nas últimas mensagens, estou encerrando "
+            "o seu protocolo de atendimento inicial hoje.\n\nSó deixo um alerta importante: demandas judiciais têm "
+            "prazos legais rigorosos (prescrição e decadência) e, a cada dia que passa, o risco de você perder o "
+            "direito de cobrar ou de não conseguir reunir provas aumenta. Se decidir avançar e proteger o seu direito "
+            "antes que o prazo se esgote, me responda por aqui para reabrirmos sua análise.", "autor")
 
 
 def _as(dia: datetime, hora: int) -> datetime:
@@ -101,7 +130,9 @@ def proximo_envio(enviados: int, silencio_desde: float, ultimo_envio: float, fus
     return alvo.timestamp()
 
 
-def mensagem(status: str, enviados: int, nome: str) -> tuple[str, str | None]:
-    texto, material = MENSAGENS[status][enviados]
+def mensagem(status: str, enviados: int, nome: str, lead: dict | None = None) -> tuple[str, str | None]:
     primeiro = (nome or "").strip().split(" ")[0]
+    if enviados == TOTAL - 1 and status in COM_ALERTA:
+        return despedida(lead or {}, status, primeiro)[0], None
+    texto, material = MENSAGENS[status][enviados]
     return texto.format(nome=f", {primeiro}" if primeiro else ""), material

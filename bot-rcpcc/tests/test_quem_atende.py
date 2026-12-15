@@ -31,6 +31,8 @@ def test_followups_nao_citam_nome():
     for msgs in followup.MENSAGENS.values():
         for texto, _ in msgs:
             assert _sem_nome(texto)
+    for lead in ({}, {"em_dia": False}, {"proposta": {"x": 1}}):
+        assert _sem_nome(followup.despedida(lead, "triagem", "")[0])
 
 
 def test_quem_continua_por_area(monkeypatch, tmp_path):
