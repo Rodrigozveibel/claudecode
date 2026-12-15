@@ -3,6 +3,7 @@ import asyncio
 import json
 
 import anthropic
+import httpx
 import httpx2
 
 from app import agent, comandos, config, db, digisac, zapsign
@@ -416,3 +417,46 @@ def test_data_combinada():
     ontem = hoje - timedelta(days=1)
     assert comandos._data(ontem.strftime("%d/%m")) == ontem.replace(year=ontem.year + 1).isoformat()  # sem ano: próximo
     assert "Hoje é " + hoje.strftime("%d/%m/%Y") in comandos._system() and "refazer_contrato" in comandos._system()
+
+
+def test_numero_de_fora_do_brasil_e_nono_digito():
+    tel = comandos._telefone
+    assert tel("+41 70 000 00 01") == "41700000001" == tel("0041 70 000 00 01") == tel("41 70 000 00 01")
+    assert tel("+351 912 345 678") == "351912345678" and tel("+55 12 98888-7777") == "5512988887777"
+    assert tel("(12) 98888-7777") == "5512988887777" and tel("12 3456-7890") == "551234567890"
+    assert tel("123") is None and tel("") is None
+    assert comandos._fmt_tel("41700000001") == "+41700000001"
+    assert comandos._fmt_tel("5512988887777") == "(12) 98888-7777"
+    assert comandos._variantes("5541988887777") == ["5541988887777", "554188887777"]
+    assert comandos._variantes("554188887777") == ["554188887777", "5541988887777"]
+    assert comandos._variantes("41700000001") == ["41700000001"]
+    assert "phone_number" not in zapsign.signatario("X", "41700000001")
+    assert zapsign.signatario("X", "5512988887777")["phone_number"] == "12988887777"
+
+
+def test_cliente_fora_da_base_recebe_pelo_numero(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    log = _mocks(monkeypatch)
+    tentativas = []
+
+    async def numero(n, t):
+        tentativas.append(n)
+        if n == "5541988887777":  # conta antiga do WhatsApp, sem o 9
+            req = httpx.Request("POST", "https://d.exemplo/messages")
+            raise httpx.HTTPStatusError("400", request=req, response=httpx.Response(
+                400, request=req, text='{"message":"WhatsApp contact (5541988887777@c.us) does not exist."}'))
+        log["numero"].append((n, t)); return {"contactId": f"novo-{n}"}
+    monkeypatch.setattr(digisac, "enviar_texto_numero", numero)
+    base = {"nome": "Jairo Exemplo Fictício", "banco": "Banco Exemplo", "valor_divida": 15000}
+    r = asyncio.run(comandos._preparar(base | {"telefone": "+41 70 000 00 01"}))
+    assert r["ok"] and tentativas == ["41700000001"] and r["telefone"] == "+41700000001"
+    assert db.get_lead("novo-41700000001")["nome"] == "Jairo Exemplo Fictício"
+    r = asyncio.run(comandos._preparar(base | {"telefone": "(41) 98888-7777"}))
+    assert r["ok"] and tentativas[1:] == ["5541988887777", "554188887777"]  # tentou sem o 9
+    async def nunca(n, t):
+        req = httpx.Request("POST", "https://d.exemplo/messages")
+        raise httpx.HTTPStatusError("400", request=req, response=httpx.Response(400, request=req,
+                                                                                text="does not exist"))
+    monkeypatch.setattr(digisac, "enviar_texto_numero", nunca)
+    r = asyncio.run(comandos._preparar(base | {"telefone": "+41 70 000 00 02"}))
+    assert not r["ok"] and "+41700000002 não tem WhatsApp" in r["erro"] and "código do país" in r["erro"]

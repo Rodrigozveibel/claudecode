@@ -46,6 +46,8 @@ def signatario(nome: str, telefone: str | None = None, email: str | None = None,
     d = "".join(ch for ch in (telefone or "") if ch.isdigit())
     if d.startswith("55") and len(d) > 11:
         d = d[2:]
+    elif not (len(d) == 10 or (len(d) == 11 and d[2] == "9")):
+        d = ""  # número de fora do Brasil: vai sem telefone (o link de assinatura segue pelo WhatsApp da Dani)
     sig = {"name": nome, "send_automatic_email": email_automatico, "send_automatic_whatsapp": False}
     if d:
         sig.update(phone_country="55", phone_number=d)

@@ -55,11 +55,38 @@ def _sessao() -> dict:
     return s if s.get("ate", 0) > time.time() else {}
 
 
+def _internacional(d: str) -> bool:
+    """11 dígitos sem o 9 na 3ª posição não é celular brasileiro (DDD + 9xxxx-xxxx): já vem com o código do país."""
+    return len(d) == 11 and d[2] != "9"
+
+
 def _telefone(t: str | None) -> str | None:
-    d = re.sub(r"\D", "", t or "")
+    """WhatsApp só com dígitos e código do país. Brasil sem o 55 ganha o 55; número de fora do Brasil vem com +
+    (ou 00) e o código do país, como "+41 70 000 00 01"."""
+    t = (t or "").strip()
+    d = re.sub(r"\D", "", t)
+    if t.startswith("00"):
+        d = d[2:]
+    if t.startswith(("+", "00")) or _internacional(d):
+        if d.startswith("55"):
+            return d if len(d) in (12, 13) else None
+        return d if 8 <= len(d) <= 15 else None
     if len(d) in (10, 11):
         d = "55" + d
     return d if len(d) in (12, 13) and d.startswith("55") else None
+
+
+def _variantes(n: str) -> list[str]:
+    """Celular brasileiro com e sem o 9 extra: no WhatsApp, parte das contas antigas ficou sem ele."""
+    if n.startswith("55") and len(n) == 13 and n[4] == "9":
+        return [n, n[:4] + n[5:]]
+    if n.startswith("55") and len(n) == 12 and n[4] in "6789":
+        return [n, n[:4] + "9" + n[4:]]
+    return [n]
+
+
+def _nao_tem_whatsapp(e: Exception) -> bool:
+    return "does not exist" in (getattr(getattr(e, "response", None), "text", "") or "")
 
 
 def _divida_txt(v) -> str:
@@ -70,6 +97,8 @@ def _fmt_tel(d: str) -> str:
     d = re.sub(r"\D", "", d or "")
     if d.startswith("55") and len(d) in (12, 13):
         d = d[2:]
+    elif _internacional(d) or len(d) > 11:
+        return f"+{d}"
     return f"({d[:2]}) {d[2:-4]}-{d[-4:]}" if len(d) in (10, 11) else d
 
 
@@ -228,7 +257,8 @@ TOOLS = [{
     "input_schema": {"type": "object", "additionalProperties": False, "required": ["nome"], "properties": {
         "contact_id": _n("string", "Contato achado com buscar_cliente (a Dani escreve na mesma conversa). Prefira "
                                    "isto ao telefone."),
-        "telefone": _n("string", "WhatsApp do cliente com DDD (só se não houver contact_id)"),
+        "telefone": _n("string", "WhatsApp do cliente com DDD (só se não houver contact_id). Fora do Brasil: "
+                                 "com + e o código do país, como o advogado mandou (ex.: +41 70 000 00 01)"),
         "nome": {"type": "string", "description": "Nome do cliente (completo, se souber)"},
         "tipo_servico": _n("string", "revisional: processar o banco; defesa_execucao: o banco já executa o cliente; "
                            "extrajudicial: só negociação, sem processo. Se o advogado não disser: revisional.",
@@ -317,6 +347,8 @@ invente dado.
 chame ler_conversa para aproveitar dados que ele já mandou (nome completo, CPF, RG, endereço, e-mail, fotos de \
 documentos) e use banco, dívida e resumo que a busca trouxe. Só peça o telefone se a busca não achar ninguém.
 - Na preparar_contrato, mande o contact_id que veio da busca (a Dani escreve na mesma conversa do cliente).
+- Cliente que não está na base: passe o telefone; a Dani escreve a ele pelo WhatsApp do escritório e o contato \
+passa a existir. Número de fora do Brasil vai com + e o código do país, exatamente como o advogado mandou.
 - Se o advogado (ou a equipe) escrever ao cliente depois da ordem, a Dani sai da conversa. Para ela voltar a pegar \
 os dados SEM escrever de novo ao cliente ("Dani, volta a cuidar do Fulano", "pode pegar os dados dele"), chame \
 preparar_contrato com o contact_id e so_corrigir=true.
@@ -484,16 +516,28 @@ async def _preparar(a: dict) -> dict:
             if mesma_conversa:  # escreve na conversa que o cliente já tem com o escritório
                 await digisac.enviar_texto(contato_id, abertura, contato.get("serviceId"))
                 cid = contato_id
-            elif numero:  # contato de outro número do Digisac: escreve pelo WhatsApp do escritório
-                r = await digisac.enviar_texto_numero(numero, abertura)
+            elif numero:  # contato de outro número do Digisac (ou fora da base): escreve pelo WhatsApp do escritório
+                r = None
+                for i, tentativa in enumerate(_variantes(numero)):
+                    try:
+                        r = await digisac.enviar_texto_numero(tentativa, abertura)
+                        numero = tentativa
+                        break
+                    except Exception as e:
+                        if not _nao_tem_whatsapp(e):
+                            raise
+                        if i == len(_variantes(numero)) - 1:
+                            return {"ok": False, "erro": (
+                                f"O número {_fmt_tel(numero)} não tem WhatsApp ou está errado. Confira com quem "
+                                "passou o número; se for de fora do Brasil, mande com + e o código do país "
+                                "(ex.: +41 70 000 00 01).")}
                 cid = (r or {}).get("contactId")
             else:
                 return {"ok": False, "erro": "Esse contato não tem telefone no Digisac. Peça o WhatsApp do cliente."}
         except Exception as e:
             log.exception("Falha ao escrever para o cliente %s", contato_id or numero)
             return {"ok": False, "erro": f"O WhatsApp do escritório não conseguiu mandar mensagem ao cliente ({e}). "
-                                         "Se a conta for da API oficial do WhatsApp, o cliente precisa mandar um "
-                                         "'oi' para o número do escritório antes; depois é só me pedir de novo."[:500]}
+                                         "Peça para tentar de novo em alguns minutos."[:500]}
         if not cid:
             return {"ok": False, "erro": "Mandei a mensagem, mas o Digisac não devolveu o contato. Peça para tentar "
                                          "de novo em alguns minutos."}
