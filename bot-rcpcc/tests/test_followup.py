@@ -76,7 +76,8 @@ def test_terceiro_follow_up_e_o_alerta_certo_para_o_caso():
         assert "(revelia)" in t and t.endswith("me avise ainda hoje."), lead
     # já mandou documentos ou pediu orçamento: custo da demora
     for status, lead in (("oferta", {"em_dia": True}), ("triagem", {"analise": {"legivel": True}}),
-                         ("reuniao", {"proposta": {"inicial": {}}})):
+                         ("reuniao", {"proposta": {"inicial": {}}}),
+                         ("triagem", {"em_dia": True, "taxa_contrato_am": 5.9})):  # mandou o contrato e a Dani leu
         t = m(status, lead)
         assert t.startswith("Oi, Fulana, tudo bem? Como não conseguimos avançar"), (status, lead)
         assert t.endswith("é só me chamar!")
@@ -168,13 +169,15 @@ def test_repescagem_alerta_um_por_vez_e_encerra_24h_depois(tmp_path, monkeypatch
     config.settings.cache_clear(); db._conn = None
     enviados, fechados = [], []
     donos = {"a": {"userId": "DANI"}, "b": {"userId": None}, "h": {"userId": "HUMANO"}, "u": {"userId": None},
-             "s": None}
-    ultimas = {"u": [{"type": "chat", "isFromMe": False}]}  # o lead escreveu e ficou sem resposta
+             "s": None, "eq": {"userId": None}}
+    ultimas = {"u": [{"type": "chat", "isFromMe": False}],  # o lead escreveu e ficou sem resposta
+               "eq": [{"type": "chat", "isFromMe": True, "userId": "HUMANO"}]}  # a equipe falou por último
 
     async def texto(cid, t, sid=None): enviados.append((cid, t)); return {}
     async def ticket(cid): return donos[cid]
     async def fechar(cid): fechados.append(cid)
-    async def msgs(cid, n=10): return ultimas.get(cid, [{"type": "ticket"}, {"type": "chat", "isFromMe": True}])
+    async def msgs(cid, n=10):
+        return ultimas.get(cid, [{"type": "ticket"}, {"type": "chat", "isFromMe": True, "userId": "DANI"}])
     monkeypatch.setattr(digisac, "enviar_texto", texto)
     monkeypatch.setattr(digisac, "ticket_atual", ticket)
     monkeypatch.setattr(digisac, "encerrar_ticket", fechar)
@@ -186,7 +189,8 @@ def test_repescagem_alerta_um_por_vez_e_encerra_24h_depois(tmp_path, monkeypatch
     agora = relogio["t"]
     db.kv_set("dani_user_id", "DANI")
     for cid, st, dias in (("a", "triagem", 5), ("b", "oferta", 2), ("h", "triagem", 3), ("u", "reuniao", 4),
-                          ("s", "triagem", 3), ("novo", "triagem", 0.2), ("cli", "triagem", 9)):
+                          ("s", "triagem", 3), ("novo", "triagem", 0.2), ("cli", "triagem", 9),
+                          ("eq", "triagem", 1.5)):
         db.get_conversa(cid)
         db.salvar_conversa(cid, fluxo="rcpcc", status=st, ultimo_contato=agora - dias * 86400)
     db.salvar_lead("a", {"nome": "Ana Teste", "cobranca_judicial": True}, None, None)
@@ -194,19 +198,19 @@ def test_repescagem_alerta_um_por_vez_e_encerra_24h_depois(tmp_path, monkeypatch
     db.salvar_lead("cli", {"_perfil": "cliente"}, None, None)
     c = TestClient(main.app)
     r = c.get("/repescagem?secret=x&dias=1").json()
-    assert r["executado"] is False and r["novos"] == 5 and r["mensagem"]["quantos"]["cobrado"] == 1
+    assert r["executado"] is False and r["novos"] == 6 and r["mensagem"]["quantos"]["cobrado"] == 1
     assert _rep_vazio(main) and not enviados  # sem executar não mexe em nada
     r = c.get("/repescagem?secret=x&dias=1&executar=true").json()
-    assert r["situacao"]["aguardando_envio"] == 5
-    resultados = [asyncio.run(main._rodar_repescagem()) for _ in range(6)]
-    assert resultados == ["enviado", "pulado", "pulado", "pulado", "enviado", None]  # do mais antigo ao mais novo
+    assert r["situacao"]["aguardando_envio"] == 6
+    resultados = [asyncio.run(main._rodar_repescagem()) for _ in range(7)]
+    assert resultados == ["enviado", "pulado", "pulado", "pulado", "enviado", "pulado", None]  # mais antigo primeiro
     assert [e[0] for e in enviados] == ["a", "b"]
     assert "revelia" in enviados[0][1] and enviados[0][1].startswith("Olá, Ana.")
     assert "o tempo joga contra" in enviados[1][1]  # recebeu proposta (status oferta)
     assert db.get_conversa("a")["status"] == "encerrado" and db.get_conversa("a")["followups"] == 3
     assert db.get_conversa("h")["status"] == "triagem"  # com atendente: não recebe nada
     assert main._rep_resumo()["pulados"] == {"com_atendente": 1, "lead_escreveu_por_ultimo": 1,
-                                              "sem_chamado_aberto": 1}
+                                              "sem_chamado_aberto": 1, "equipe_falou_por_ultimo": 1}
     # a Ana responde (o webhook tira do encerrado); o Beto não
     db.salvar_conversa("a", status="triagem", ultimo_contato=agora + 3600)
     relogio["t"] = agora + 23 * 3600
@@ -217,7 +221,7 @@ def test_repescagem_alerta_um_por_vez_e_encerra_24h_depois(tmp_path, monkeypatch
     assert fechados == ["b"] and main._rep_resumo()["encerrados"] == 1 and main._rep_resumo()["responderam"] == 1
     # rodar de novo: quem recebeu não entra; os pulados são conferidos de novo; o "novo" agora está parado há 1 dia
     c.get("/repescagem?secret=x&dias=1&executar=true")
-    assert {k for k, e in main._rep().items() if e["fase"] == "fila"} == {"u", "h", "s", "novo"}
+    assert {k for k, e in main._rep().items() if e["fase"] == "fila"} == {"u", "h", "s", "eq", "novo"}
     assert c.get("/repescagem?secret=x&cancelar=true").json()["situacao"]["aguardando_envio"] == 0
     assert c.get("/repescagem?secret=errado").status_code == 403
     config.settings.cache_clear(); db._conn = None

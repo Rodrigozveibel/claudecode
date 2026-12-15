@@ -66,8 +66,11 @@ def _cobrado(lead: dict) -> bool:
 
 
 def _avancou(lead: dict, status: str) -> bool:
-    """Já mandou documento (contrato analisado) ou pediu orçamento (recebeu proposta)."""
-    return bool(status == "oferta" or lead.get("analise") or lead.get("proposta") or lead.get("proposta_pdf_em"))
+    """Já mandou documento (contrato lido: taxa/valor financiado extraídos, ou análise) ou pediu orçamento (recebeu
+    proposta)."""
+    return bool(status == "oferta" or lead.get("analise") or lead.get("proposta") or lead.get("proposta_pdf_em")
+                or lead.get("documentos_recebidos") or lead.get("taxa_contrato_am") or lead.get("taxa_mensal_contrato")
+                or lead.get("valor_financiado"))
 
 
 def despedida(lead: dict, status: str, primeiro: str) -> tuple[str, str]:

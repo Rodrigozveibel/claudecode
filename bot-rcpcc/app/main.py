@@ -1065,6 +1065,9 @@ async def _motivo_para_pular(cid: str, e: dict, conv: dict) -> str | None:
     ultima = next((m for m in (msgs if isinstance(msgs, list) else []) if m.get("type") != "ticket"), None)
     if ultima is not None and not ultima.get("isFromMe"):
         return "lead_escreveu_por_ultimo"  # mensagem do lead sem resposta: precisa de resposta, não de despedida
+    dani = db.kv_get("dani_user_id")
+    if ultima is not None and dani and ultima.get("userId") != dani:
+        return "equipe_falou_por_ultimo"  # alguém do escritório conversou (pode ser cliente): não é lead da Dani
     return None
 
 
