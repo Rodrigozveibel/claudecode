@@ -441,7 +441,14 @@ async def teste_imagem(secret: str = "", contact_id: str = "", n: int = 20):
         out.append({"id": m.get("id"), "quando": m.get("timestamp"), "mime": arq[1], "bytes": len(arq[0]),
                     "pixels": imagens.medir(arq[0]),
                     "partes_para_a_dani": [imagens.medir(d) for d, _ in partes]})
-    return out
+    # o que a Dani recebeu de fato (imagens guardadas no histórico da conversa)
+    hist = []
+    for msg in db.get_conversa(contact_id)["mensagens"]:
+        for b in (msg.get("content") if isinstance(msg.get("content"), list) else []):
+            if isinstance(b, dict) and b.get("type") == "image":
+                d = base64.b64decode(b["source"]["data"])
+                hist.append({"bytes": len(d), "pixels": imagens.medir(d), "mime": b["source"].get("media_type")})
+    return {"no_digisac": out, "no_historico_da_dani": hist}
 
 
 @app.get("/debug-mensagens")
