@@ -654,6 +654,45 @@ async def _montar_conteudo(msgs: list[dict]) -> tuple[list[dict], bool]:
     return blocos, ultima_audio
 
 
+def _miniatura(b: dict) -> bool:
+    if not (isinstance(b, dict) and b.get("type") == "image"):
+        return False
+    try:
+        tam = imagens.medir(base64.b64decode(b["source"]["data"]))
+    except Exception:
+        return False
+    return bool(tam) and max(tam) <= 160
+
+
+async def _trocar_miniaturas(cid: str, hist: list[dict], ids_agora: set) -> tuple[list[dict], list[dict]]:
+    """Conversas antigas guardaram só a miniatura (72x72) das fotos do lead. Na próxima resposta, tira as miniaturas
+    do histórico e manda junto as fotos originais (as 3 mais recentes). Acontece uma vez só por conversa."""
+    if not any(_miniatura(b) for m in hist if isinstance(m.get("content"), list) for b in m["content"]):
+        return hist, []
+    try:
+        msgs = await digisac.listar_mensagens(cid, 30)
+    except Exception:
+        msgs = []
+    fotos = [m for m in (msgs if isinstance(msgs, list) else [])
+             if not m.get("isFromMe") and m.get("type") == "image" and m.get("id") not in ids_agora][:3]
+    blocos: list[dict] = []
+    for m in reversed(fotos):  # da mais antiga para a mais nova
+        arq = await digisac.baixar_arquivo(m, tentativas=2)
+        if arq and arq[1] in IMAGEM:
+            blocos += imagens.blocos(*arq)
+    if blocos:
+        blocos.insert(0, {"type": "text", "text": (
+            "[sistema: as fotos que o lead mandou antes chegaram para você só como miniatura, por erro do sistema (já "
+            f"corrigido). Abaixo, {len(fotos)} foto(s) na resolução original. Leia com atenção; se você pediu outra "
+            "foto por não conseguir ler, peça desculpas de forma breve, sem culpar a imagem, e siga com os dados.]")})
+    aviso = ("[foto do lead: a versão original vai na mensagem mais recente]" if blocos else
+             "[foto do lead que não pôde ser aberta]")
+    novo = [{**m, "content": [{"type": "text", "text": aviso} if _miniatura(b) else b for b in m["content"]]}
+            if isinstance(m.get("content"), list) else m for m in hist]
+    log.info("Conversa %s: miniaturas trocadas; %s foto(s) original(is) reenviada(s) à Dani", cid, len(fotos))
+    return novo, blocos
+
+
 async def _etiquetar_lead_anuncio(cid: str) -> dict:
     """Etiqueta do criativo bancário no Digisac (uma vez por contato), para medir o retorno do anúncio."""
     s = settings()
@@ -816,7 +855,9 @@ async def _atender(cid: str, msgs: list[dict]):
         conteudo.insert(1, {"type": "text", "text": "[nota do sistema: antes desta mensagem você enviou "
                             f"{conv['followups']} lembrete(s) automático(s) porque o lead tinha sumido]"})
 
-    texto, historico = await agent.responder(ctx, conv["mensagens"], conteudo)
+    historico_antes, fotos = await _trocar_miniaturas(cid, conv["mensagens"], {m.get("id") for m in msgs})
+    conteudo += fotos
+    texto, historico = await agent.responder(ctx, historico_antes, conteudo)
     calado = calar
     if db.get_conversa(cid)["status"] in calado:
         # alguém da equipe entrou na conversa enquanto a Dani pensava: ela não envia nada

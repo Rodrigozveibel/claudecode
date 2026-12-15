@@ -133,22 +133,38 @@ def _mime_pelos_bytes(dados: bytes, nome: str = "") -> str | None:
 
 
 async def baixar_arquivo(msg: dict, tentativas: int = 6) -> tuple[bytes, str] | None:
-    """Baixa o anexo (áudio, imagem, PDF). O Digisac costuma avisar a mensagem ANTES de terminar de baixar o
-    arquivo, então tenta de novo por até ~40s antes de desistir. Retorna (bytes, mimetype)."""
-    url, mime = _url_arquivo(msg)
+    """Baixa o anexo (áudio, imagem, PDF). Retorna (bytes, mimetype).
+
+    O aviso do webhook pode trazer só a MINIATURA da foto (72x72 px, ilegível): a Dani lia isso e pedia outra foto
+    ao lead. Por isso o arquivo vem sempre da API (GET /messages/{id}?include=file), esperando o Digisac terminar de
+    baixar (ele avisa a mensagem ANTES), por até ~40s. A URL do aviso só é usada se a API não entregar o arquivo."""
+    url_aviso, mime_aviso = _url_arquivo(msg)
+    url = mime = None
+    j: dict = {}
     espera = 2.0
-    for tentativa in range(tentativas):
-        if url:
-            break
+    for tentativa in range(tentativas if msg.get("id") else 0):
         async with _client() as c:
             r = await c.get(f"/messages/{msg['id']}", params={"include": "file"})
-        if r.status_code == 200:
-            url, mime = _url_arquivo(r.json())
-        if not url:
-            log.info("Anexo de %s ainda não disponível (tentativa %s); chaves: %s", msg.get("id"), tentativa + 1,
-                     sorted(r.json().keys()) if r.status_code == 200 and isinstance(r.json(), dict) else r.status_code)
+        try:
+            corpo = r.json() if r.status_code == 200 else None
+        except ValueError:
+            corpo = None
+        if isinstance(corpo, dict):
+            j = corpo
+            baixando = ((j.get("data") or {}).get("fileDownload") or {}).get("isDownloading")
+            url, mime = _url_arquivo(j.get("file"))
+            if url and (not baixando or tentativa == tentativas - 1):
+                break
+            url = None
+        log.info("Anexo de %s ainda não disponível (tentativa %s)", msg.get("id"), tentativa + 1)
+        if tentativa < tentativas - 1:
             await asyncio.sleep(espera)
             espera = min(espera * 1.6, 10)
+    if not url:
+        url, mime = _url_arquivo(j) if j else (None, None)
+    if not url and url_aviso:
+        log.warning("Anexo de %s: API sem arquivo; usando a URL do aviso (pode ser só a miniatura)", msg.get("id"))
+        url, mime = url_aviso, mime_aviso
     if not url:
         log.warning("Mensagem %s sem URL de arquivo após %s tentativas", msg.get("id"), tentativas)
         return None
