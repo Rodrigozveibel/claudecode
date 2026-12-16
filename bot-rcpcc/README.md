@@ -58,6 +58,10 @@ Lead (WhatsApp) -> Digisac -> webhook -> este servidor
   e ninguém apareceu, a Dani assume: lê a conversa recente (inclusive o que a equipe escreveu), responde sem
   contradizer o que a equipe combinou e segue atendendo até alguém da equipe escrever de novo. "Ok"/"obrigado" não
   disparam; depois de transferir, ela só retoma sozinha uma vez por dia se o contato não escrever.
+- IA fora do ar (créditos da Anthropic, chave recusada, instabilidade): quem escreve recebe "já te respondo", o
+  advogado recebe um aviso URGENTE no WhatsApp (no máximo a cada 2h), lembretes e repescagem param, e a Dani responde
+  sozinha quem ficou esperando assim que a IA voltar (`/retentar?secret=...` mostra a lista). Mantenha a recarga
+  automática ligada em console.anthropic.com > Settings > Billing.
 - Repescagem (última tentativa antes de encerrar): `/repescagem?secret=...&dias=1` mostra quem entraria; com
   `&executar=true` a Dani manda a mensagem de alerta do 3º follow-up (cobrado / avançou / quer processar) a cada lead
   parado na fila, um a cada ~30 s, das 8h às 21h. 24h depois, quem não respondeu tem o chamado encerrado; quem

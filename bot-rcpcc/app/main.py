@@ -48,7 +48,7 @@ async def _lifespan(_app):
     db.conn()
     tasks = [asyncio.create_task(_loop_followup()), asyncio.create_task(_loop_lembrete_reuniao()),
              asyncio.create_task(_loop_zapsign()), asyncio.create_task(_loop_repescagem()),
-             asyncio.create_task(_loop_assumir())]
+             asyncio.create_task(_loop_assumir()), asyncio.create_task(_loop_retentar())]
     yield
     for t in tasks:
         t.cancel()
@@ -251,6 +251,31 @@ async def repescagem(secret: str = "", dias: float = 1, executar: bool = False, 
         _rep_set(c["contact_id"], {"fase": "fila", "parado_desde": c["ultimo_contato"], "em": time.time()})
     log.info("Repescagem: %s leads na fila de envio", len(novos))
     return {**r, "executado": True, "situacao": _rep_resumo()}
+
+
+@app.get("/retentar")
+async def retentar(secret: str = "", contact_id: str = "", desde_min: float = 60):
+    """Sem contact_id: mostra quem está esperando resposta por falha da IA. Com contact_id: põe na lista as mensagens
+    do contato dos últimos `desde_min` minutos (para falhas antigas, de antes desta lista existir)."""
+    if secret != settings().webhook_secret:
+        raise HTTPException(403)
+    if contact_id:
+        msgs = await digisac.listar_mensagens(contact_id, 20)
+        if not isinstance(msgs, list):
+            return {"ok": False, "erro": msgs}
+        limite = time.time() - desde_min * 60
+        def ts(x):
+            try:
+                return datetime.fromisoformat(str(x.get("timestamp")).replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                return 0
+        doele = [x for x in reversed(msgs) if not x.get("isFromMe") and x.get("type") != "ticket" and ts(x) >= limite]
+        if not doele:
+            return {"ok": False, "erro": "nenhuma mensagem do contato nesse período"}
+        _ret_set(contact_id, {"em": ts(doele[0]), "msgs": doele, "nota": None, "tentativas": 0})
+    return {"ia_fora": ia_fora(), "pendentes": {k: {"mensagens": len(v.get("msgs") or []),
+                                                  "esperando_min": round((time.time() - v["em"]) / 60),
+                                                  "tentativas": v.get("tentativas", 0)} for k, v in _ret().items()}}
 
 
 @app.get("/buscar-cliente")
@@ -611,10 +636,168 @@ async def _processar_depois(cid: str):
     async with lock:
         msgs = _pendentes.pop(cid, [])
         if msgs:
+            await _atender_seguro(cid, msgs)
+
+
+# ---- Falha da IA (créditos da Anthropic, chave inválida, instabilidade) -------------------------------------------
+# Quem escreveu e ficou sem resposta vai para a lista "retentar" e a Dani responde sozinha quando a IA voltar.
+# kv "retentar" = {contact_id: {"em": ts da 1ª falha, "msgs": [mensagens do contato], "nota": nota extra, "tentativas"}}
+SEGURANDO = "Oi! Recebi sua mensagem e já te respondo por aqui."
+
+
+def _ret() -> dict:
+    try:
+        return json.loads(db.kv_get("retentar") or "{}")
+    except ValueError:
+        return {}
+
+
+def _ret_set(cid: str, valor: dict | None) -> None:
+    d = _ret()
+    if valor is None:
+        d.pop(cid, None)
+    else:
+        d[cid] = valor
+    db.kv_set("retentar", json.dumps(d, ensure_ascii=False))
+
+
+def _erro_grave(e: Exception) -> str | None:
+    """Falha que só uma pessoa resolve (recarregar crédito, trocar a chave)."""
+    t = str(e).lower()
+    if "credit balance" in t:
+        return "credito"
+    if type(e).__name__ == "AuthenticationError" or "invalid x-api-key" in t:
+        return "chave"
+    return None
+
+
+def ia_fora() -> bool:
+    """A última chamada à IA falhou (e nenhuma deu certo depois): lembretes e repescagem esperam."""
+    return float(db.kv_get("ia_falha_em") or 0) > float(db.kv_get("ia_ok_em") or 0)
+
+
+async def _avisar_ia_fora(tipo: str) -> None:
+    s = settings()
+    if not s.advogado_whatsapp or time.time() - float(db.kv_get("aviso_ia_em") or 0) < 2 * 3600:
+        return
+    db.kv_set("aviso_ia_em", str(time.time()))
+    causa = ("Acabaram os créditos da API da Anthropic (a inteligência da Dani). Recarregue em console.anthropic.com "
+             "> Settings > Billing > Buy credits e ligue a recarga automática (auto-reload)."
+             if tipo == "credito" else
+             "A chave da API da Anthropic foi recusada. Confira a variável ANTHROPIC_API_KEY no Railway.")
+    try:
+        await digisac.enviar_texto_numero(s.advogado_whatsapp, (
+            f"*URGENTE: a Dani parou de responder.*\n{causa}\nQuem escrever nesse meio-tempo recebe \"já te respondo\" "
+            "e eu respondo sozinha assim que a IA voltar. Ordens que o senhor me der agora: repita depois."))
+    except Exception:
+        log.exception("Falha ao avisar o advogado de que a IA parou")
+
+
+async def _falhou(cid: str, msgs: list[dict], nota: str | None, e: Exception) -> None:
+    db.kv_set("ia_falha_em", str(time.time()))
+    grave = _erro_grave(e)
+    if grave:
+        await _avisar_ia_fora(grave)
+    if cid == db.kv_get("contato_advogado"):
+        return  # ordem do advogado não é refeita horas depois: o aviso pede para repetir
+    d = _ret().get(cid) or {"em": time.time(), "msgs": [], "nota": None, "tentativas": 0}
+    ids = {x.get("id") for x in d["msgs"]}
+    d["msgs"] += [x for x in msgs if x.get("id") not in ids]
+    d["nota"] = d.get("nota") or nota
+    _ret_set(cid, d)
+    # o contato não fica no vácuo: um "já te respondo" por queda (falha longa, ou a 2ª tentativa também falhou)
+    if (grave or time.time() - d["em"] > 300) and msgs and not db.kv_get(f"segurando:{cid}"):
+        try:
+            await digisac.enviar_texto(cid, SEGURANDO, db.get_conversa(cid).get("service_id"))
+            db.kv_set(f"segurando:{cid}", str(time.time()))
+        except Exception:
+            log.exception("Falha ao mandar o 'já te respondo' para %s", cid)
+
+
+def _nota_atraso(desde: float) -> str | None:
+    minutos = (time.time() - desde) / 60
+    if minutos < 10:
+        return None
+    tempo = f"{round(minutos)} minutos" if minutos < 90 else f"{round(minutos / 60)} horas"
+    return (f"[sistema: por uma falha técnica, a mensagem do contato ficou {tempo} sem resposta. Comece pedindo "
+            "desculpas pela demora em uma frase curta, sem explicar a falha, e responda normalmente.]")
+
+
+async def _atender_seguro(cid: str, msgs: list[dict], nota_extra: str | None = None) -> bool:
+    """Atende; se a IA falhar, guarda para responder depois. Junta o que ficou pendente de falhas anteriores."""
+    pend = _ret().get(cid)
+    nota_original = nota_extra
+    if pend:
+        ids = {x.get("id") for x in msgs}
+        msgs = [x for x in pend.get("msgs") or [] if x.get("id") not in ids] + msgs
+        nota_original = pend.get("nota") or nota_extra
+        nota_extra = "\n".join(n for n in (pend.get("nota"), _nota_atraso(pend["em"]), nota_extra) if n) or None
+    try:
+        await _atender(cid, msgs, nota_extra=nota_extra)
+    except Exception as e:
+        log.exception("Falha atendendo %s", cid)
+        await _falhou(cid, msgs, nota_original, e)
+        return False
+    db.kv_set("ia_ok_em", str(time.time()))
+    if pend:
+        _ret_set(cid, None)
+        db.kv_set(f"segurando:{cid}", "")
+        log.info("Contato %s respondido depois da falha (%s mensagem(ns))", cid, len(msgs))
+    return True
+
+
+async def _loop_retentar():
+    while True:
+        try:
+            await _rodar_retentar()
+        except Exception:
+            log.exception("Erro ao retentar respostas pendentes")
+        await asyncio.sleep(120)
+
+
+async def _rodar_retentar() -> int:
+    """De 2 em 2 minutos: responde quem ficou sem resposta pela falha da IA (o mais antigo primeiro; se falhar de
+    novo, para e tenta no próximo ciclo). Sem pendências, mas com a IA marcada como fora, testa a IA de 10 em 10 min."""
+    d = _ret()
+    if not d:
+        if ia_fora() and time.time() - float(db.kv_get("ia_teste_em") or 0) > 600:
+            db.kv_set("ia_teste_em", str(time.time()))
             try:
-                await _atender(cid, msgs)
-            except Exception:
-                log.exception("Falha atendendo %s", cid)
+                await agent.client().messages.create(model=settings().claude_model, max_tokens=1,
+                                                     messages=[{"role": "user", "content": "ok"}])
+                db.kv_set("ia_ok_em", str(time.time()))
+                log.info("IA voltou a responder")
+            except Exception as e:
+                db.kv_set("ia_falha_em", str(time.time()))
+                log.warning("IA continua fora: %s", str(e)[:150])
+        return 0
+    feitos = 0
+    for cid, e in sorted(d.items(), key=lambda x: x[1]["em"]):
+        conv = db.get_conversa(cid)
+        if time.time() - e["em"] > 48 * 3600 or e.get("tentativas", 0) >= 60 or \
+                conv["status"] in ("humano", "ignorado"):  # velho demais, ou a equipe assumiu nesse meio-tempo
+            _ret_set(cid, None)
+            db.kv_set(f"segurando:{cid}", "")
+            log.info("Pendência de %s descartada (status %s, %s tentativas)", cid, conv["status"],
+                     e.get("tentativas", 0))
+            continue
+        async with _locks.setdefault(cid, asyncio.Lock()):
+            if cid not in _ret():
+                continue  # o contato escreveu e já foi respondido
+            ok = await _atender_seguro(cid, [])
+        if not ok:
+            atual = _ret().get(cid)
+            if atual:
+                _ret_set(cid, {**atual, "tentativas": atual.get("tentativas", 0) + 1})
+            break  # IA ainda fora: não insiste com os outros agora
+        feitos += 1
+    if feitos and settings().advogado_whatsapp and not _ret():
+        try:
+            await digisac.enviar_texto_numero(settings().advogado_whatsapp, (
+                f"*A Dani voltou a responder.* Respondi {feitos} contato(s) que ficaram esperando durante a falha."))
+        except Exception:
+            log.exception("Falha ao avisar o advogado da volta da IA")
+    return feitos
 
 
 async def _montar_conteudo(msgs: list[dict]) -> tuple[list[dict], bool]:
@@ -1019,7 +1202,7 @@ async def _dani_assume(cid: str) -> int:
         pendentes += [x for x in _pendentes.pop(cid, []) if x.get("id") not in ids]
         log.info("Regra dos %s min: Dani assumiu %s (esperando há %s min, %s mensagem(ns) sem resposta)",
                  settings().assumir_apos_minutos, cid, minutos, len(pendentes))
-        await _atender(cid, pendentes, nota_extra=nota)
+        await _atender_seguro(cid, pendentes, nota_extra=nota)
         return 1
 
 
@@ -1131,6 +1314,8 @@ async def _rodar_followups(pasta, mimetypes) -> int:
     agora = time.time()
     hora = datetime.now(ZoneInfo(s.fuso)).hour
     if not (followup.INICIO_JANELA <= hora < followup.FIM_JANELA):
+        return 0
+    if ia_fora():  # a Dani não conseguiria responder quem voltar: lembrete espera a IA
         return 0
     enviados = 0
     for c in db.conversas_em_silencio(followup.STATUS_COM_FOLLOWUP, followup.TOTAL):
@@ -1285,6 +1470,8 @@ async def _rodar_repescagem() -> str | None:
         if e.get("fase") != "enviado" or agora - e["em"] < REPESCAGEM_ESPERA:
             continue
         conv = db.get_conversa(cid)
+        if cid in _ret():  # escreveu durante uma falha da IA: vai ser respondido, não encerra
+            conv = {**conv, "status": "respondeu"}
         if conv["status"] == "encerrado":  # não respondeu (se respondesse, o webhook teria tirado do encerrado)
             r = await _fechar_chamado_da_dani(cid)
             if r == "erro" and e.get("tentativas", 0) < 5:
@@ -1297,7 +1484,7 @@ async def _rodar_repescagem() -> str | None:
             log.info("Repescagem: %s respondeu (status %s); segue com a Dani", cid, conv["status"])
         _rep_set(cid, None)
     hora = datetime.now(ZoneInfo(settings().fuso)).hour
-    if not (followup.INICIO_JANELA <= hora < followup.FIM_JANELA):
+    if not (followup.INICIO_JANELA <= hora < followup.FIM_JANELA) or ia_fora():
         return None
     fila = sorted(((cid, e) for cid, e in _rep().items() if e.get("fase") == "fila"),
                   key=lambda x: x[1].get("parado_desde") or 0)
