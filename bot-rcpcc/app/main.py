@@ -272,7 +272,7 @@ async def retentar(secret: str = "", contact_id: str = "", desde_min: float = 60
         doele = [x for x in reversed(msgs) if not x.get("isFromMe") and x.get("type") != "ticket" and ts(x) >= limite]
         if not doele:
             return {"ok": False, "erro": "nenhuma mensagem do contato nesse período"}
-        _ret_set(contact_id, {"em": ts(doele[0]), "msgs": doele, "nota": None, "tentativas": 0})
+        _ret_set(contact_id, {"em": ts(doele[0]), "msgs": doele, "nota": None, "tentativas": 0, "grave": True})
     return {"ia_fora": ia_fora(), "pendentes": {k: {"mensagens": len(v.get("msgs") or []),
                                                   "esperando_min": round((time.time() - v["em"]) / 60),
                                                   "tentativas": v.get("tentativas", 0)} for k, v in _ret().items()}}
@@ -704,6 +704,7 @@ async def _falhou(cid: str, msgs: list[dict], nota: str | None, e: Exception) ->
     ids = {x.get("id") for x in d["msgs"]}
     d["msgs"] += [x for x in msgs if x.get("id") not in ids]
     d["nota"] = d.get("nota") or nota
+    d["grave"] = bool(grave)  # IA fora (crédito/chave): espera o tempo que for; erro deste contato: desiste depois
     _ret_set(cid, d)
     # o contato não fica no vácuo: um "já te respondo" por queda (falha longa, ou a 2ª tentativa também falhou)
     if (grave or time.time() - d["em"] > 300) and msgs and not db.kv_get(f"segurando:{cid}"):
@@ -785,7 +786,7 @@ async def _rodar_retentar() -> int:
     feitos = 0
     for cid, e in sorted(d.items(), key=lambda x: x[1]["em"]):
         conv = db.get_conversa(cid)
-        if time.time() - e["em"] > 48 * 3600 or e.get("tentativas", 0) >= 60 or \
+        if time.time() - e["em"] > 48 * 3600 or (e.get("tentativas", 0) >= 30 and not e.get("grave")) or \
                 conv["status"] in ("humano", "ignorado"):  # velho demais, ou a equipe assumiu nesse meio-tempo
             _ret_set(cid, None)
             db.kv_set(f"segurando:{cid}", "")
@@ -800,8 +801,10 @@ async def _rodar_retentar() -> int:
             atual = _ret().get(cid)
             if atual:
                 _ret_set(cid, {**atual, "tentativas": atual.get("tentativas", 0) + 1})
-            await _segurar_os_outros()
-            break  # IA ainda fora: não insiste com os outros agora
+            if atual is None or atual.get("grave"):
+                await _segurar_os_outros()
+                break  # IA fora: não insiste com os outros agora
+            continue  # erro só deste contato: segue com os outros
         feitos += 1
     if feitos and settings().advogado_whatsapp and not _ret():
         try:

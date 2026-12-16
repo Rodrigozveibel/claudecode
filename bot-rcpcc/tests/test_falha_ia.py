@@ -69,3 +69,23 @@ def test_ia_fora_pausa_lembretes_e_equipe_que_assumiu_descarta_a_pendencia(tmp_p
     assert asyncio.run(main._rodar_retentar()) == 0 and not main._ret()
     from app import config
     config.settings.cache_clear(); db._conn = None
+
+
+def test_queda_longa_da_ia_nao_descarta_ninguem_e_erro_de_um_contato_nao_trava_os_outros(tmp_path, monkeypatch):
+    db, main, enviados, avisos = _setup(tmp_path, monkeypatch)
+    atendidos = []
+
+    async def atender(cid, msgs, nota_extra=None):
+        if cid == "quebrado":
+            raise ValueError("erro só deste contato")
+        atendidos.append(cid)
+    monkeypatch.setattr(main, "_atender", atender)
+    agora = main.time.time()
+    for cid, grave, em in (("quebrado", False, agora - 7200), ("longo", True, agora - 3600)):
+        db.get_conversa(cid); db.salvar_conversa(cid, status="triagem")
+        main._ret_set(cid, {"em": em, "msgs": [{"id": cid}], "nota": None, "tentativas": 80, "grave": grave})
+    main._ret_set("quebrado", {**main._ret()["quebrado"], "tentativas": 5})
+    assert asyncio.run(main._rodar_retentar()) == 1 and atendidos == ["longo"]  # 80 tentativas na queda: atende
+    assert main._ret()["quebrado"]["tentativas"] == 6
+    from app import config
+    config.settings.cache_clear(); db._conn = None
