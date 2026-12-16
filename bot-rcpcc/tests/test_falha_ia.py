@@ -38,7 +38,12 @@ def test_sem_credito_segura_o_contato_avisa_o_advogado_e_responde_depois(tmp_pat
     # escreveu de novo durante a falha: junta, sem repetir o "já te respondo" nem o aviso ao advogado
     asyncio.run(main._atender_seguro("a", [{"id": "m2", "type": "chat", "text": "?"}]))
     assert len(enviados) == 1 and len(avisos) == 1 and len(main._ret()["a"]["msgs"]) == 2
+    main._ret_set("c", {"em": main.time.time(), "msgs": [{"id": "c1"}], "nota": None, "tentativas": 0})
     assert asyncio.run(main._rodar_retentar()) == 0 and main._ret()["a"]["tentativas"] == 1
+    assert enviados[-1] == ("c", main.SEGURANDO)  # quem estava na lista também é avisado, uma vez
+    asyncio.run(main._rodar_retentar())
+    assert sum(e[0] == "c" for e in enviados) == 1
+    main._ret_set("c", None)
     # a IA voltou: responde as duas mensagens de uma vez, pedindo desculpas pela demora
     estado["ia"] = True
     r = main._ret()

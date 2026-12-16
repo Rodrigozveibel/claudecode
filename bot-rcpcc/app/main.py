@@ -714,6 +714,17 @@ async def _falhou(cid: str, msgs: list[dict], nota: str | None, e: Exception) ->
             log.exception("Falha ao mandar o 'já te respondo' para %s", cid)
 
 
+async def _segurar_os_outros() -> None:
+    """IA continua fora: quem está na lista e ainda não recebeu o "já te respondo" recebe agora (uma vez)."""
+    for cid, e in _ret().items():
+        if e.get("msgs") and not db.kv_get(f"segurando:{cid}"):
+            try:
+                await digisac.enviar_texto(cid, SEGURANDO, db.get_conversa(cid).get("service_id"))
+                db.kv_set(f"segurando:{cid}", str(time.time()))
+            except Exception:
+                log.exception("Falha ao mandar o 'já te respondo' para %s", cid)
+
+
 def _nota_atraso(desde: float) -> str | None:
     minutos = (time.time() - desde) / 60
     if minutos < 10:
@@ -789,6 +800,7 @@ async def _rodar_retentar() -> int:
             atual = _ret().get(cid)
             if atual:
                 _ret_set(cid, {**atual, "tentativas": atual.get("tentativas", 0) + 1})
+            await _segurar_os_outros()
             break  # IA ainda fora: não insiste com os outros agora
         feitos += 1
     if feitos and settings().advogado_whatsapp and not _ret():
