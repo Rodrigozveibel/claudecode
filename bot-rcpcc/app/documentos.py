@@ -934,7 +934,10 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
         Bloco("texto", "**4.5.** Agir com pontualidade nas obrigações deste contrato."),
         Bloco("subtitulo", "Cláusula 5 — Acordo e rescisão"),
         Bloco("destaque", f"**Em resumo:** não feche acordo com {outra_parte} sem o escritório. Se encerrar o "
-                          "contrato sem motivo, há multa."),
+                          "contrato sem motivo, há multa."
+                          + (" Se em até 15 meses conseguirmos uma proposta com mais de 50% de desconto e você não "
+                             "puder pagar o acordo, o serviço pode ser dado por encerrado, e os honorários que ainda "
+                             "faltarem continuam devidos." if tipo == "extrajudicial" else "")),
         Bloco("texto", "**5.1.** O CONTRATANTE não fará acordo com "
                        + ("a parte contrária" if tipo == OUTRO else "a instituição financeira")
                        + " sem a ciência e a participação do CONTRATADO. O acordo feito sem ele obriga o CONTRATANTE "
@@ -948,6 +951,13 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
                        "cento) sobre o valor total deste contrato."),
         Bloco("texto", "**5.3.** O CONTRATADO poderá renunciar ao mandato, observado o art. 5º, § 3º, da Lei nº "
                        "8.906/94, recebendo os honorários proporcionais ao trabalho já feito."),
+        *([Bloco("texto", "**5.4.** Se, no prazo de 15 (quinze) meses contados da assinatura deste contrato, o "
+                          "CONTRATADO obtiver da instituição financeira proposta de acordo com desconto superior a 50% "
+                          "(cinquenta por cento) sobre o valor total da dívida cobrado, com todos os encargos, e o "
+                          "CONTRATANTE não tiver condições de arcar com o acordo, o CONTRATADO poderá considerar "
+                          "finalizada a prestação dos serviços objeto deste contrato, mediante comunicação ao "
+                          "CONTRATANTE, sem prejuízo do recebimento dos honorários ainda devidos, inclusive as parcelas "
+                          "dos honorários iniciais ainda não pagas.")] if tipo == "extrajudicial" else []),
         Bloco("subtitulo", "Cláusula 6 — Comunicações"),
         Bloco("destaque", "**Em resumo:** vamos falar com você por e-mail e WhatsApp. Se mudar de endereço, e-mail ou "
                           "celular, avise por escrito."),
