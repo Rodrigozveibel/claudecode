@@ -68,18 +68,6 @@ async def criar_documento(nome: str, pdf: bytes, signatarios: list[dict], extern
     return r.json()
 
 
-async def anexar(doc_token: str, nome: str, pdf: bytes) -> bool:
-    """Acrescenta outro PDF ao mesmo envelope (uma assinatura só para contrato + procuração)."""
-    async with _client() as c:
-        r = await c.post(f"/docs/{doc_token}/upload-extra-doc/",
-                         json={"name": nome, "base64_pdf": base64.b64encode(pdf).decode()})
-    if r.status_code >= 300:
-        log.warning("ZapSign não anexou %s ao documento %s: HTTP %s %s", nome, doc_token, r.status_code,
-                    r.text[:200])
-        return False
-    return True
-
-
 async def detalhe(doc_token: str) -> dict:
     async with _client() as c:
         r = await c.get(f"/docs/{doc_token}/")
@@ -106,8 +94,8 @@ def _pdf_teste() -> bytes:
 
 
 async def testar_envio() -> dict:
-    """Teste completo, como num contrato de verdade: cria um envelope de teste, anexa uma 2a folha, confere o link de
-    assinatura e apaga o envelope. Ninguém recebe nada (signatário fictício, sem telefone nem e-mail)."""
+    """Teste completo: cria um documento de teste, confere o link de assinatura e apaga o documento.
+    Ninguém recebe nada (signatário fictício, sem telefone nem e-mail)."""
     if not configurado():
         return {"ok": False, "erro": "ZAPSIGN_API_TOKEN não está nas variáveis do Railway"}
     pdf = _pdf_teste()
@@ -119,10 +107,9 @@ async def testar_envio() -> dict:
     except Exception as e:
         return {"ok": False, "erro": str(e)[:300]}
     token = doc.get("token")
-    r = {"criou": bool(token), "link_de_assinatura": bool(link_do_signatario(doc, "Teste Integracao", exato=True)),
-         "anexou_2a_folha": bool(token) and await anexar(token, "Folha 2 - teste", pdf)}
+    r = {"criou": bool(token), "link_de_assinatura": bool(link_do_signatario(doc, "Teste Integracao", exato=True))}
     r["apagou"] = bool(token) and await apagar(token)
-    r["ok"] = r["criou"] and r["link_de_assinatura"] and r["anexou_2a_folha"]
+    r["ok"] = r["criou"] and r["link_de_assinatura"]
     return r
 
 

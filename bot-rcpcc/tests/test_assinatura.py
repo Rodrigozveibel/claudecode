@@ -22,7 +22,7 @@ def _cfg(monkeypatch, tmp_path, **env):
 
 
 def _mocks(monkeypatch):
-    log = {"cliente": [], "advogado": [], "docs": [], "anexos": []}
+    log = {"cliente": [], "advogado": [], "docs": []}
 
     async def criar(nome, pdf, sigs, ext):
         log["docs"].append((nome, sigs, pdf[:4]))
@@ -30,14 +30,10 @@ def _mocks(monkeypatch):
         return {"token": f"d{n}", "signers": [{"name": s["name"], "sign_url": f"https://zap/sign/{n}-{i}"}
                                                for i, s in enumerate(sigs)]}
 
-    async def anexar(tok, nome, pdf):
-        log["anexos"].append(nome); return True
-
     async def texto(cid, t, sid=None): log["cliente"].append(t); return {}
     async def numero(n, t): log["advogado"].append(t); return {}
     async def contato(cid): return {"data": {"number": "5512999990000"}}
     monkeypatch.setattr(zapsign, "criar_documento", criar)
-    monkeypatch.setattr(zapsign, "anexar", anexar)
     monkeypatch.setattr(digisac, "enviar_texto", texto)
     monkeypatch.setattr(digisac, "enviar_texto_numero", numero)
     monkeypatch.setattr(digisac, "get_contato", contato)
@@ -79,16 +75,20 @@ def test_abrir_o_link_nao_envia_nada_e_aprovar_envia(monkeypatch, tmp_path):
     r = c.post(f"/aprovar/{token}", content=_form(),
                headers={"content-type": "application/x-www-form-urlencoded"})
     assert "Enviado para assinatura" in r.text
-    assert len(log["docs"]) == 1 and log["anexos"] == ["Procuração - Maria Teste da Silva"]
+    # contrato e procuração são documentos separados; a procuração só o outorgante assina
+    assert [d[0] for d in log["docs"]] == ["Contrato de honorários - Maria Teste da Silva",
+                                           "Procuração - Maria Teste da Silva"]
+    assert [x["name"] for x in log["docs"][1][1]] == ["Maria Teste da Silva"]
     assert log["docs"][0][1][0]["phone_number"] == "12999990000" and log["docs"][0][2] == b"%PDF"
-    assert "https://zap/sign/1-0" in log["cliente"][0] and "Prontinho, Maria" in log["cliente"][0]
+    assert "Contrato: https://zap/sign/1-0" in log["cliente"][0] and "Procuração: https://zap/sign/2-0" in log["cliente"][0]
+    assert "Prontinho, Maria" in log["cliente"][0]
     sigs = log["docs"][0][1]
     assert [x["name"] for x in sigs] == ["Maria Teste da Silva", "Rodrigo Zveibel Gonçalves"]  # o advogado assina
     assert "phone_number" not in sigs[1] and not sigs[1]["send_automatic_email"]
     aviso = next(t for t in log["advogado"] if "Assine o contrato de Maria Teste da Silva" in t)
     assert "https://zap/sign/1-1" in aviso and "https://zap/sign/1-0" not in aviso  # o link dele, não o do cliente
     r = c.post(f"/aprovar/{token}", content=_form(), headers={"content-type": "application/x-www-form-urlencoded"})
-    assert "Já enviado" in r.text and len(log["docs"]) == 1  # clique duplo não manda de novo
+    assert "Já enviado" in r.text and len(log["docs"]) == 2  # clique duplo não manda de novo
 
 
 def test_dados_invalidos_voltam_com_erro_sem_enviar(monkeypatch, tmp_path):
@@ -203,7 +203,8 @@ def test_aprovacao_com_curador_quem_assina_e_o_curador(monkeypatch, tmp_path):
     assert nome_doc == "Contrato de honorários - Marcos Titular Fictício"
     assert sigs[0]["name"] == "Pedro Curador Fictício" and sigs[0]["email"] == "pedro@exemplo.com"
     assert sigs[1]["name"] == "Rodrigo Zveibel Gonçalves"
-    assert log["anexos"] == ["Procuração - Marcos Titular Fictício"]
+    assert log["docs"][1][0] == "Procuração - Marcos Titular Fictício"
+    assert [x["name"] for x in log["docs"][1][1]] == ["Pedro Curador Fictício"]  # só o outorgante (representante)
     assert "Prontinho, Pedro" in log["cliente"][0]
     rep = db.get_lead("r1")["contratante"]["representante"]
     assert rep["tipo"] == "curador" and rep["documento"].startswith("termo de curatela")
@@ -217,8 +218,8 @@ def test_extrajudicial_tambem_leva_procuracao_ao_zapsign(monkeypatch, tmp_path):
     db.get_conversa("e1")
     token = assinatura.criar_aprovacao("e1")
     r = asyncio.run(assinatura.aprovar(token, assinatura.ler_formulario(_form(tipo_servico="extrajudicial"))))
-    assert r.get("ok") and log["anexos"] == ["Procuração - Maria Teste da Silva"]
-    assert "o contrato e a procuração" in log["cliente"][0]
+    assert r.get("ok") and log["docs"][1][0] == "Procuração - Maria Teste da Silva"
+    assert len(log["docs"][1][1]) == 1 and "Procuração: " in log["cliente"][0]
 
 
 def test_sem_plano_de_api_vai_o_pdf_final_ao_advogado_e_o_link_a_mao(monkeypatch, tmp_path):
@@ -239,18 +240,21 @@ def test_sem_plano_de_api_vai_o_pdf_final_ao_advogado_e_o_link_a_mao(monkeypatch
     # "Dani, pode mandar pra Maria": aprova pelo WhatsApp com os dados da página
     r = asyncio.run(comandos._aprovar({"contact_id": "m1", "primeiro_vencimento": "10/01/2099"}))
     assert not r["ok"] and "Plano de API" in r["erro"]
-    (n, nome, pdf), = arquivos
-    assert n == "5512900000000" and nome == "contrato-e-procuracao-maria.pdf"
+    (n, nome, pdf), (_, nome_p, pdf_p) = arquivos  # documentos separados
+    assert n == "5512900000000" and (nome, nome_p) == ("contrato-maria.pdf", "procuracao-maria.pdf")
     txt = " ".join(" ".join(p.extract_text() for p in PdfReader(io.BytesIO(pdf)).pages).split())
-    assert "CONTRATO DE PRESTAÇÃO" in txt and "PROCURAÇÃO" in txt and "MINUTA" not in txt
+    assert "CONTRATO DE PRESTAÇÃO" in txt and "PROCURAÇÃO" not in txt and "MINUTA" not in txt
     assert "entrada, com vencimento em 10/01/2099" in txt  # a data dada na ordem
-    assert any("Contrato de Maria Teste da Silva pronto para assinar" in t and "Dani, manda este link pro Maria" in t
-               for t in log["advogado"])
+    assert "PROCURAÇÃO" in PdfReader(io.BytesIO(pdf_p)).pages[0].extract_text()
+    aviso = next(t for t in log["advogado"] if "Contrato de Maria Teste da Silva pronto para assinar" in t)
+    assert "signatário só Maria Teste da Silva" in aviso and "Dani, manda estes links pro Maria" in aviso
     assert log["cliente"] == [] and assinatura.situacao("m1") == "pendente"  # nada foi ao cliente
     # o advogado sobe no ZapSign e manda o link: a Dani entrega ao cliente
     assert not asyncio.run(comandos._enviar_link({"contact_id": "m1", "link": "zapsign.com/x"}))["ok"]
-    r = asyncio.run(comandos._enviar_link({"contact_id": "m1", "link": "https://app.zapsign.com.br/verificar/abc"}))
-    assert r["ok"] and "https://app.zapsign.com.br/verificar/abc" in log["cliente"][0]
+    r = asyncio.run(comandos._enviar_link({"contact_id": "m1", "link": "https://app.zapsign.com.br/verificar/abc "
+                                                                       "https://app.zapsign.com.br/verificar/def"}))
+    assert r["ok"] and "Contrato: https://app.zapsign.com.br/verificar/abc" in log["cliente"][0]
+    assert "Procuração: https://app.zapsign.com.br/verificar/def" in log["cliente"][0]
     assert log["cliente"][0].startswith("Prontinho, Maria!") and assinatura.situacao("m1") == "enviado_manual"
     assert "já foi enviado" in asyncio.run(comandos._aprovar({"contact_id": "m1"}))["erro"]
 
@@ -263,11 +267,33 @@ def test_aprovar_pelo_whatsapp_com_plano_envia(monkeypatch, tmp_path):
     db.get_conversa("w1")
     assert not asyncio.run(comandos._aprovar({"contact_id": "sem-contrato"}))["ok"]
     r = asyncio.run(comandos._aprovar({"contact_id": "w1", "primeiro_vencimento": "10/01/2099"}))
-    assert r["ok"] and len(log["docs"]) == 1 and "Prontinho, Maria" in log["cliente"][0]
+    assert r["ok"] and len(log["docs"]) == 2 and "Prontinho, Maria" in log["cliente"][0]
     assert assinatura.situacao("w1") == "enviado"
 
 
-def test_teste_de_envio_cria_anexa_e_apaga(monkeypatch, tmp_path):
+def test_procuracao_falhou_desfaz_o_contrato(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    log = _mocks(monkeypatch)
+    apagados = []
+    criar_ok = zapsign.criar_documento
+
+    async def criar(nome, pdf, sigs, ext):
+        if nome.startswith("Procuração"):
+            raise RuntimeError("ZapSign recusou o documento (HTTP 500)")
+        return await criar_ok(nome, pdf, sigs, ext)
+
+    async def apagar(tok): apagados.append(tok); return True
+    monkeypatch.setattr(zapsign, "criar_documento", criar)
+    monkeypatch.setattr(zapsign, "apagar", apagar)
+    db.salvar_lead("f1", {"contratante": CONTRATANTE, "banco": "Banco Fictício S.A."}, None, None)
+    db.get_conversa("f1")
+    token = assinatura.criar_aprovacao("f1")
+    r = asyncio.run(assinatura.aprovar(token, assinatura.ler_formulario(_form())))
+    assert r["erros"] and apagados == ["d1"] and log["cliente"] == []  # nada pela metade ao cliente
+    assert assinatura.situacao("f1") == "pendente"  # pode tentar de novo
+
+
+def test_teste_de_envio_cria_e_apaga(monkeypatch, tmp_path):
     _cfg(monkeypatch, tmp_path)
     feito = []
 
@@ -275,14 +301,12 @@ def test_teste_de_envio_cria_anexa_e_apaga(monkeypatch, tmp_path):
         feito.append(("criar", sigs[0].get("phone_number"), sigs[0]["send_automatic_email"]))
         return {"token": "T1", "signers": [{"name": "Teste Integracao", "sign_url": "https://app.zapsign.com.br/x"}]}
 
-    async def anexar(tok, nome, pdf): feito.append(("anexar", tok)); return True
     async def apagar(tok): feito.append(("apagar", tok)); return True
     monkeypatch.setattr(zapsign, "criar_documento", criar)
-    monkeypatch.setattr(zapsign, "anexar", anexar)
     monkeypatch.setattr(zapsign, "apagar", apagar)
     r = asyncio.run(zapsign.testar_envio())
     assert r["ok"] and r["apagou"]
-    assert feito == [("criar", None, False), ("anexar", "T1"), ("apagar", "T1")]  # ninguém recebe nada
+    assert feito == [("criar", None, False), ("apagar", "T1")]  # ninguém recebe nada
 
     async def sem_plano(*a): raise zapsign.SemPlanoAPI("402")
     monkeypatch.setattr(zapsign, "criar_documento", sem_plano)

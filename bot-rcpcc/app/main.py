@@ -310,7 +310,7 @@ async def enviar_contrato(secret: str = "", contact_id: str = "", vencimento: st
 @app.get("/teste-zapsign")
 async def teste_zapsign(secret: str = "", criar: bool = False, contact_id: str = ""):
     """Confere o token do ZapSign e os dados do escritório que entram no contrato (sem mostrar valores).
-    criar=1: teste completo (cria um envelope de teste, anexa uma folha, confere o link e apaga).
+    criar=1: teste completo (cria um documento de teste, confere o link e apaga).
     contact_id: situação do contrato desse cliente (pendente, enviado, enviado_manual, assinado...)."""
     if secret != settings().webhook_secret:
         raise HTTPException(403)

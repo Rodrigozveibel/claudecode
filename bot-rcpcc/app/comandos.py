@@ -315,12 +315,13 @@ TOOLS = [{
         "primeiro_vencimento": _n("string", "Data da 1ª parcela, DD/MM/AAAA, se o advogado disse")}},
 }, {
     "name": "enviar_link_assinatura",
-    "description": "Manda ao cliente, pelo WhatsApp do escritório, o link de assinatura que o advogado criou à mão "
-                   "no ZapSign ('Dani, manda este link pro Fulano: https://...').",
+    "description": "Manda ao cliente, pelo WhatsApp do escritório, os links de assinatura que o advogado criou à "
+                   "mão no ZapSign ('Dani, manda estes links pro Fulano: https://... https://...').",
     "input_schema": {"type": "object", "additionalProperties": False, "required": ["contact_id", "link"],
                      "properties": {
                          "contact_id": {"type": "string", "description": "contact_id do cliente (buscar_cliente)"},
-                         "link": {"type": "string", "description": "Link de assinatura do cliente, completo"}}},
+                         "link": {"type": "string", "description": "Link(s) de assinatura do cliente, completos, "
+                                  "separados por espaço: primeiro o do contrato, depois o da procuração"}}},
 }]
 
 
@@ -379,8 +380,8 @@ desistir, basta ele não aprovar ou tocar "Não aprovar" na página. \
 Depois de uma correção com so_corrigir em contrato cujas minutas já foram ao advogado, chame refazer_contrato para \
 ele receber as minutas certas.
 - "Pode mandar", "aprovado", "manda pro Fulano assinar": aprovar_e_enviar. Se o ZapSign recusar por falta do \
-Plano de API, o PDF final já foi ao WhatsApp dele para subir à mão; quando ele mandar o link do cliente, use \
-enviar_link_assinatura.
+Plano de API, o contrato e a procuração (documentos separados) já foram ao WhatsApp dele para subir à mão; quando ele \
+mandar os links do cliente, use enviar_link_assinatura.
 - Você atende o advogado a qualquer hora. Se a mensagem dele não pedir nada (só "ok", "obrigado", emoji, ou uma \
 resposta a um aviso seu que não exige ação), responda exatamente {SEM_RESPOSTA} e nada mais.
 - Não peça confirmação antes de chamar a ferramenta: ele já mandou fazer, e a página de aprovação é a conferência \
@@ -652,19 +653,25 @@ async def _aprovar(a: dict) -> dict:
 async def _enviar_link(a: dict) -> dict:
     """Manda ao cliente o link de assinatura que o advogado gerou no ZapSign à mão."""
     cid = (a.get("contact_id") or "").strip()
-    link = (a.get("link") or "").strip()
+    links = re.findall(r"https://\S+", a.get("link") or "")
     lead = db.get_lead(cid) if cid else {}
     c = lead.get("contratante") or {}
     if not c.get("nome_completo"):
         return {"ok": False, "erro": "Esse contato não tem contrato em andamento. Busque o cliente (buscar_cliente)."}
-    if not re.fullmatch(r"https://\S+", link):
+    if not links:
         return {"ok": False, "erro": "Link inválido: mande o link completo do ZapSign (começa com https://)."}
     rep = documentos.representante(c)
     primeiro = ((rep or {}).get("nome_completo") or c["nome_completo"]).split(" ")[0].title()
-    texto = (f"Prontinho, {primeiro}! Aqui está o link para assinar o contrato e a procuração pelo celular:\n{link}"
-             "\n\nÉ só abrir, conferir os dados e assinar na tela. Qualquer dúvida, me chama aqui.")
+    if len(links) == 2:
+        texto = (f"Prontinho, {primeiro}! Aqui estão os links para assinar pelo celular:\n"
+                 f"Contrato: {links[0]}\nProcuração: {links[1]}\n\n"
+                 "É só abrir cada um, conferir os dados e assinar na tela. Qualquer dúvida, me chama aqui.")
+    else:
+        texto = (f"Prontinho, {primeiro}! Aqui {'está o link' if len(links) == 1 else 'estão os links'} para assinar "
+                 "pelo celular:\n" + "\n".join(links)
+                 + "\n\nÉ só abrir, conferir os dados e assinar na tela. Qualquer dúvida, me chama aqui.")
     await digisac.enviar_texto(cid, texto, db.get_conversa(cid).get("service_id"))
-    assinatura.marcar_enviado_a_mao(cid, link)
+    assinatura.marcar_enviado_a_mao(cid, links)
     log.info("Link de assinatura enviado à mão para %s", cid)
     return {"ok": True, "instrucao": f"Diga em 1 linha que o link foi para {primeiro} pelo WhatsApp do escritório."}
 

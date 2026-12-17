@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import html
-import io
 import json
 import logging
 import os
@@ -206,8 +205,9 @@ async def aprovar(token: str, f: dict) -> dict:
 
 
 SEM_PLANO = ("O ZapSign recusou o envio automático: a conta ainda não tem o Plano de API (Equipe ou Enterprise). "
-             "Mandei no seu WhatsApp o contrato e a procuração finais num PDF só: suba no ZapSign pelo app ou pelo "
-             "site e mande o link do cliente para a Dani (\"Dani, manda este link pro Fulano: ...\").")
+             "Mandei no seu WhatsApp o contrato e a procuração finais, em PDFs separados: suba cada um no ZapSign "
+             "(a procuração só com o cliente assinando) e mande os links do cliente para a Dani "
+             "(\"Dani, manda estes links pro Fulano: ...\").")
 
 
 async def aprovar_pelo_whatsapp(cid: str, vencimento_iso: str | None = None) -> dict:
@@ -224,40 +224,32 @@ async def aprovar_pelo_whatsapp(cid: str, vencimento_iso: str | None = None) -> 
     return await aprovar(token, f)
 
 
-def _juntar_pdfs(*pdfs: bytes) -> bytes:
-    from pypdf import PdfReader, PdfWriter
-    w = PdfWriter()
-    for pdf in pdfs:
-        for pg in PdfReader(io.BytesIO(pdf)).pages:
-            w.add_page(pg)
-    saida = io.BytesIO()
-    w.write(saida)
-    return saida.getvalue()
-
-
 async def _mandar_para_subir_a_mao(cid: str, nome: str, quem_assina: str, pdf_c: bytes, pdf_p: bytes | None) -> None:
     """Sem plano de API no ZapSign: o advogado recebe a versão final para subir no ZapSign pelo app."""
     s = settings()
     if not s.advogado_whatsapp:
         return
-    pdf = _juntar_pdfs(pdf_c, pdf_p) if pdf_p else pdf_c
     primeiro = nome.split(" ")[0].lower()
-    await digisac.enviar_arquivo_numero(s.advogado_whatsapp, pdf, "application/pdf",
-                                        f"contrato-e-procuracao-{primeiro}.pdf", f"Versão final - {nome}")
+    await digisac.enviar_arquivo_numero(s.advogado_whatsapp, pdf_c, "application/pdf", f"contrato-{primeiro}.pdf",
+                                        f"Contrato - {nome}")
+    if pdf_p:
+        await digisac.enviar_arquivo_numero(s.advogado_whatsapp, pdf_p, "application/pdf",
+                                            f"procuracao-{primeiro}.pdf", f"Procuração - {nome}")
+    quem = quem_assina.split(" ")[0].title()
     await digisac.enviar_texto_numero(
         s.advogado_whatsapp,
         f"*Contrato de {nome} pronto para assinar*\nO ZapSign recusou o envio automático porque a conta ainda não "
-        "tem o Plano de API. Por enquanto, à mão:\n"
-        "1. Abra o ZapSign (app ou site) > Novo documento > envie o PDF acima.\n"
-        f"2. Signatários: {quem_assina} e você.\n"
-        f"3. Copie o link de assinatura do cliente e me mande: *Dani, manda este link pro "
-        f"{quem_assina.split(' ')[0].title()}:* (cole o link)")
+        "tem o Plano de API. Por enquanto, à mão, no ZapSign (app ou site) > Novo documento:\n"
+        f"1. Contrato: signatários {quem_assina} e você.\n"
+        + (f"2. Procuração (outro documento): signatário só {quem_assina}.\n" if pdf_p else "")
+        + f"Depois me mande o{'s links' if pdf_p else ' link'} do cliente: *Dani, manda "
+        f"{'estes links' if pdf_p else 'este link'} pro {quem}:* (cole{' o do contrato e o da procuração' if pdf_p else ' o link'})")
 
 
-def marcar_enviado_a_mao(cid: str, link_cliente: str) -> None:
+def marcar_enviado_a_mao(cid: str, links: str | list[str]) -> None:
     token = db.kv_get(f"aprov_cid:{cid}")
     a = (_carregar(token) if token else None) or {"cid": cid, "criado": time.time()}
-    a.update(status="enviado_manual", enviado=time.time(), links=[link_cliente])
+    a.update(status="enviado_manual", enviado=time.time(), links=[links] if isinstance(links, str) else links)
     token = token or secrets.token_urlsafe(24)
     _salvar(token, a)
     db.kv_set(f"aprov_cid:{cid}", token)
@@ -313,8 +305,12 @@ async def _enviar(token: str, a: dict, cid: str, f: dict) -> dict:
         raise
     docs = [doc["token"]]
     links = [zapsign.link_do_signatario(doc, quem_assina)]
-    if pdf_p and not await zapsign.anexar(doc["token"], f"Procuração - {nome}", pdf_p):
-        doc2 = await zapsign.criar_documento(f"Procuração - {nome}", pdf_p, sigs[:1], cid)
+    if pdf_p:  # procuração é outro documento: só o outorgante assina (o advogado assina só o contrato)
+        try:
+            doc2 = await zapsign.criar_documento(f"Procuração - {nome}", pdf_p, sigs[:1], cid)
+        except Exception:
+            await zapsign.apagar(doc["token"])  # nada foi ao cliente: desfaz, para um novo envio não duplicar
+            raise
         docs.append(doc2["token"])
         links.append(zapsign.link_do_signatario(doc2, quem_assina))
 
