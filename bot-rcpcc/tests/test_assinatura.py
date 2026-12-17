@@ -265,3 +265,25 @@ def test_aprovar_pelo_whatsapp_com_plano_envia(monkeypatch, tmp_path):
     r = asyncio.run(comandos._aprovar({"contact_id": "w1", "primeiro_vencimento": "10/01/2099"}))
     assert r["ok"] and len(log["docs"]) == 1 and "Prontinho, Maria" in log["cliente"][0]
     assert assinatura.situacao("w1") == "enviado"
+
+
+def test_teste_de_envio_cria_anexa_e_apaga(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    feito = []
+
+    async def criar(nome, pdf, sigs, ext):
+        feito.append(("criar", sigs[0].get("phone_number"), sigs[0]["send_automatic_email"]))
+        return {"token": "T1", "signers": [{"name": "Teste Integracao", "sign_url": "https://app.zapsign.com.br/x"}]}
+
+    async def anexar(tok, nome, pdf): feito.append(("anexar", tok)); return True
+    async def apagar(tok): feito.append(("apagar", tok)); return True
+    monkeypatch.setattr(zapsign, "criar_documento", criar)
+    monkeypatch.setattr(zapsign, "anexar", anexar)
+    monkeypatch.setattr(zapsign, "apagar", apagar)
+    r = asyncio.run(zapsign.testar_envio())
+    assert r["ok"] and r["apagou"]
+    assert feito == [("criar", None, False), ("anexar", "T1"), ("apagar", "T1")]  # ninguém recebe nada
+
+    async def sem_plano(*a): raise zapsign.SemPlanoAPI("402")
+    monkeypatch.setattr(zapsign, "criar_documento", sem_plano)
+    assert "Plano de API" in asyncio.run(zapsign.testar_envio())["erro"]

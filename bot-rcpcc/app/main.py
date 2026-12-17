@@ -308,12 +308,18 @@ async def enviar_contrato(secret: str = "", contact_id: str = "", vencimento: st
 
 
 @app.get("/teste-zapsign")
-async def teste_zapsign(secret: str = ""):
-    """Confere o token do ZapSign e os dados do escritório que entram no contrato (sem mostrar valores)."""
+async def teste_zapsign(secret: str = "", criar: bool = False, contact_id: str = ""):
+    """Confere o token do ZapSign e os dados do escritório que entram no contrato (sem mostrar valores).
+    criar=1: teste completo (cria um envelope de teste, anexa uma folha, confere o link e apaga).
+    contact_id: situação do contrato desse cliente (pendente, enviado, enviado_manual, assinado...)."""
     if secret != settings().webhook_secret:
         raise HTTPException(403)
     from . import documentos
     r = await zapsign.testar()
+    if criar:
+        r["envio_de_teste"] = await zapsign.testar_envio()
+    if contact_id:
+        r["contrato_do_cliente"] = assinatura.situacao(contact_id)
     r["falta_no_railway"] = documentos.pendencias_escritorio()
     r["link_de_aprovacao_exemplo"] = assinatura.link("exemplo")
     return r

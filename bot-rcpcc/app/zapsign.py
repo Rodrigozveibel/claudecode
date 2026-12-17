@@ -1,6 +1,6 @@
 """Assinatura digital pelo ZapSign (API REST v1, autenticação Bearer).
 
-Só funciona em plano do ZapSign com acesso à API (sem ele, HTTP 402 e o PDF final vai ao advogado para subir à mão).
+Precisa do Plano de API do ZapSign (sem ele, HTTP 402 e o PDF final vai ao advogado para subir à mão).
 O token fica na variável ZAPSIGN_API_TOKEN do Railway.
 O link de assinatura é enviado pela própria Dani no WhatsApp (o ZapSign não manda e-mail nem WhatsApp).
 """
@@ -85,6 +85,45 @@ async def detalhe(doc_token: str) -> dict:
         r = await c.get(f"/docs/{doc_token}/")
     r.raise_for_status()
     return r.json()
+
+
+async def apagar(doc_token: str) -> bool:
+    async with _client() as c:
+        r = await c.delete(f"/docs/{doc_token}/")
+    return r.status_code < 300
+
+
+def _pdf_teste() -> bytes:
+    import io
+
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+    buf = io.BytesIO()
+    cv = canvas.Canvas(buf, pagesize=A4)
+    cv.drawString(72, 760, "TESTE DE INTEGRACAO - documento apagado automaticamente")
+    cv.save()
+    return buf.getvalue()
+
+
+async def testar_envio() -> dict:
+    """Teste completo, como num contrato de verdade: cria um envelope de teste, anexa uma 2a folha, confere o link de
+    assinatura e apaga o envelope. Ninguém recebe nada (signatário fictício, sem telefone nem e-mail)."""
+    if not configurado():
+        return {"ok": False, "erro": "ZAPSIGN_API_TOKEN não está nas variáveis do Railway"}
+    pdf = _pdf_teste()
+    try:
+        doc = await criar_documento("TESTE DE INTEGRACAO - pode apagar", pdf, [signatario("Teste Integracao")],
+                                    "teste-integracao")
+    except SemPlanoAPI:
+        return {"ok": False, "erro": "O ZapSign ainda recusa: a conta não tem o Plano de API (HTTP 402)."}
+    except Exception as e:
+        return {"ok": False, "erro": str(e)[:300]}
+    token = doc.get("token")
+    r = {"criou": bool(token), "link_de_assinatura": bool(link_do_signatario(doc, "Teste Integracao", exato=True)),
+         "anexou_2a_folha": bool(token) and await anexar(token, "Folha 2 - teste", pdf)}
+    r["apagou"] = bool(token) and await apagar(token)
+    r["ok"] = r["criou"] and r["link_de_assinatura"] and r["anexou_2a_folha"]
+    return r
 
 
 def _signatario(doc: dict, nome: str) -> dict | None:
