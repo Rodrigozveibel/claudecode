@@ -89,6 +89,10 @@ Do número configurado em `ADVOGADO_WHATSAPP`, escreva para o WhatsApp do escrit
   e a procuração saem com a ação que você disse (êxito sobre o proveito econômico, PIX à vista ou cartão); a Dani só
   pergunta se não entender a ação ou se faltar o honorário. Na página de aprovação: tipo "Outro serviço".
   Amostra: `/amostra?secret=...&doc=contrato&tipo=personalizado`.
+- Declaração de hipossuficiência: nunca vai na procuração. Só quando você pede ("Dani, faz a declaração de
+  hipossuficiência do João"): documento à parte, a minuta vem para você e, ao aprovar, vai ao ZapSign junto (só o
+  cliente assina). "Dani, me manda só a procuração do João" manda só ela (também `so=contrato` ou `so=declaracao` em
+  `/refazer-contrato`).
 - Corrigir sem escrever ao cliente: "Dani, no contrato do João, 1.970 em até 10x e 20% de êxito".
 - Data da 1ª parcela: "a primeira vence amanhã" (ou DD/MM): já sai na minuta e na página de aprovação.
 - Refazer: "Dani, refaz o contrato do João" gera minutas novas no modelo atual e um link de aprovação novo (o anterior

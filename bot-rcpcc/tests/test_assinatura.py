@@ -179,7 +179,9 @@ def test_contrato_e_procuracao_com_curador(monkeypatch, tmp_path):
         proc = documentos.procuracao(c, "Banco X", final=True, tipo=tipo)
         ptxt = " ".join(b.texto for b in proc)
         assert "representado(a) por seu(sua) curador(a)" in ptxt and not documentos.pendentes(proc)
-    assert "na qualidade de curador(a) do OUTORGANTE" in " ".join(b.texto for b in documentos.procuracao(c, "X"))
+    assert "HIPOSSUFICIÊNCIA" not in " ".join(b.texto for b in documentos.procuracao(c, "X"))
+    assert "na qualidade de curador(a) do DECLARANTE" in " ".join(b.texto for b in
+                                                                 documentos.declaracao_hipossuficiencia(c))
     sem = " ".join(b.texto for b in documentos.contrato(TITULAR, "Banco X", 25000, vencimento="10/01/2099"))
     assert "representado" not in sem and documentos.PREENCHER in sem  # sem representante, tudo do titular é exigido
 

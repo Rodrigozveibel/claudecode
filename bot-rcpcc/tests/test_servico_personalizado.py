@@ -65,7 +65,7 @@ def test_contrato_e_procuracao_escrevem_a_acao_que_o_advogado_disse(monkeypatch,
     p = documentos.procuracao(c, "Loteadora Fictícia Ltda.", final=True, tipo="personalizado")
     tp = _texto(p)
     assert "no seguinte caso: **AÇÃO DE RESCISÃO CONTRATUAL" in tp and "neste caso" in tp
-    assert any(b.texto == "DECLARAÇÃO DE HIPOSSUFICIÊNCIA ECONÔMICA" for b in p)  # judicial: gratuidade
+    assert not any("HIPOSSUFICIÊNCIA" in (b.texto or "") for b in p)  # declaração só quando o advogado pede
     # sem processo: procuração para atuar fora da Justiça, sem gratuidade, e o contrato sem cláusulas de processo
     ext = {**c, "servico": {**DISTRATO, "judicial": False}}
     pe = documentos.procuracao(ext, "Loteadora Fictícia Ltda.", final=True, tipo="personalizado")
@@ -187,3 +187,36 @@ def test_advogado_diz_como_pagar_e_a_dani_refaz_as_minutas(monkeypatch, tmp_path
     assert r["ok"] and log["contato"] == [] and "contrato-rui.pdf" in arquivos
     assert db.get_lead("c8")["contratante"]["como_pagar"] == "boleto bancário em 5x"
     assert assinatura.valores_iniciais("c8")["como_pagar"] == "boleto bancário em 5x"
+
+
+def test_declaracao_so_quando_pedida_e_so_a_procuracao(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    log = _mocks(monkeypatch)
+    arquivos = []
+
+    async def arquivo(n, dados, mime, nome, legenda=""):
+        arquivos.append(nome); return {}
+    monkeypatch.setattr(digisac, "enviar_arquivo_numero", arquivo)
+    db.salvar_lead("c6", {"tipo_servico": "personalizado", "banco": "Loteadora Fictícia Ltda.", "honorarios": HON,
+                          "contratante": {**PESSOA, "tipo_servico": "personalizado", "servico": DISTRATO,
+                                          "forma_pagamento": "cartao", "parcelas": 3}}, None, None)
+    db.get_conversa("c6")
+    # "me manda só a procuração": só ela, sem declaração e sem link de aprovação novo
+    r = asyncio.run(comandos._refazer({"contact_id": "c6", "so": "procuracao"}))
+    assert r["ok"] and arquivos == ["procuracao-rui.pdf", "procuracao-rui.docx"] and log["numero"] == []
+    assert not asyncio.run(comandos._refazer({"contact_id": "c6", "so": "declaracao"}))["ok"]  # não foi pedida
+    # "faz a declaração de hipossuficiência do Rui": documento à parte, vai ao ZapSign com o contrato e a procuração
+    arquivos.clear()
+    r = asyncio.run(comandos._declaracao({"contact_id": "c6"}))
+    assert r["ok"] and arquivos == ["declaracao-hipossuficiencia-rui.pdf", "declaracao-hipossuficiencia-rui.docx"]
+    token = assinatura.criar_aprovacao("c6")
+    f = assinatura.valores_iniciais("c6") | {"vencimento": "2099-01-10"}
+    assert asyncio.run(assinatura.aprovar(token, f)).get("ok")
+    assert [d[0] for d in log["docs"]] == ["Contrato de honorários - Rui Exemplo Fictício",
+                                           "Procuração - Rui Exemplo Fictício",
+                                           "Declaração de hipossuficiência - Rui Exemplo Fictício"]
+    cliente = log["contato"][-1][1]
+    assert "Procuração: https://zap/sign/2-0" in cliente and "Declaração de hipossuficiência: https://zap" in cliente
+    # tirar: não vai mais
+    asyncio.run(comandos._declaracao({"contact_id": "c6", "tirar": True}))
+    assert not db.get_lead("c6")["contratante"]["hipossuficiencia"]

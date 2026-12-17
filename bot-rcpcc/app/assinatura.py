@@ -35,6 +35,7 @@ CAMPOS_SERVICO = [("acao", "Ação ou serviço (como vai no contrato)"),
                   ("detalhes", "O que identifica o caso (opcional: imóvel, lote, contrato nº...)"),
                   ("base_exito", "Êxito sobre (opcional; em branco: proveito econômico)")]
 OPCIONAIS_OUTRO = ("banco", "valor_divida")
+ROTULOS_DOCS = ("Contrato", "Procuração", "Declaração de hipossuficiência")  # ordem dos links ao cliente
 # representante do contratante (curador, procurador, pai/mãe, tutor): é quem assina
 CAMPOS_REP = [("nome_completo", "Nome completo"), ("cpf", "CPF"), ("rg", "RG"), ("nacionalidade", "Nacionalidade"),
               ("estado_civil", "Estado civil"), ("profissao", "Profissão"), ("endereco_com_cep", "Endereço com CEP"),
@@ -251,7 +252,8 @@ async def aprovar_pelo_whatsapp(cid: str, vencimento_iso: str | None = None, com
     return await aprovar(token, f)
 
 
-async def _mandar_para_subir_a_mao(cid: str, nome: str, quem_assina: str, pdf_c: bytes, pdf_p: bytes | None) -> None:
+async def _mandar_para_subir_a_mao(cid: str, nome: str, quem_assina: str, pdf_c: bytes, pdf_p: bytes | None,
+                                   pdf_d: bytes | None = None) -> None:
     """Sem plano de API no ZapSign: o advogado recebe a versão final para subir no ZapSign pelo app."""
     s = settings()
     if not s.advogado_whatsapp:
@@ -262,6 +264,10 @@ async def _mandar_para_subir_a_mao(cid: str, nome: str, quem_assina: str, pdf_c:
     if pdf_p:
         await digisac.enviar_arquivo_numero(s.advogado_whatsapp, pdf_p, "application/pdf",
                                             f"procuracao-{primeiro}.pdf", f"Procuração - {nome}")
+    if pdf_d:
+        await digisac.enviar_arquivo_numero(s.advogado_whatsapp, pdf_d, "application/pdf",
+                                            f"declaracao-hipossuficiencia-{primeiro}.pdf",
+                                            f"Declaração de hipossuficiência - {nome}")
     quem = quem_assina.split(" ")[0].title()
     await digisac.enviar_texto_numero(
         s.advogado_whatsapp,
@@ -269,6 +275,7 @@ async def _mandar_para_subir_a_mao(cid: str, nome: str, quem_assina: str, pdf_c:
         "tem o Plano de API. Por enquanto, à mão, no ZapSign (app ou site) > Novo documento:\n"
         f"1. Contrato: signatários {quem_assina} e você.\n"
         + (f"2. Procuração (outro documento): signatário só {quem_assina}.\n" if pdf_p else "")
+        + (f"3. Declaração de hipossuficiência (outro documento): signatário só {quem_assina}.\n" if pdf_d else "")
         + f"Depois me mande o{'s links' if pdf_p else ' link'} do cliente: *Dani, manda "
         f"{'estes links' if pdf_p else 'este link'} pro {quem}:* (cole{' o do contrato e o da procuração' if pdf_p else ' o link'})")
 
@@ -315,15 +322,20 @@ async def _enviar(token: str, a: dict, cid: str, f: dict) -> dict:
     contrato = documentos.contrato(c, f["banco"] or None, c["valor_divida"], vencimento=venc, final=True, tipo=tipo,
                                    processo=processo, hon=lead.get("honorarios"))
     procuracao = documentos.procuracao(c, f["banco"] or None, final=True, tipo=tipo, processo=processo)  # sempre
-    if documentos.pendentes(contrato) or (procuracao and documentos.pendentes(procuracao)):
+    declaracao = documentos.declaracao_hipossuficiencia(c) if c.get("hipossuficiencia") else None  # se ele pediu
+    if documentos.pendentes(contrato) or (procuracao and documentos.pendentes(procuracao)) \
+            or (declaracao and documentos.pendentes(declaracao)):
         a["status"] = "pendente"
         _salvar(token, a)
         return {"erros": ["Ainda há campos [PREENCHER] no documento; confira os dados."]}
     pdf_c = documentos.render_pdf(contrato)
     pdf_p = documentos.render_pdf(procuracao) if procuracao else None
+    pdf_d = documentos.render_pdf(declaracao) if declaracao else None
     documentos.salvar(cid, "contrato-final", pdf_c)
     if pdf_p:
         documentos.salvar(cid, "procuracao-final", pdf_p)
+    if pdf_d:
+        documentos.salvar(cid, "declaracao-hipossuficiencia-final", pdf_d)
 
     contato = await digisac.get_contato(cid)
     telefone = (contato.get("data") or {}).get("number") or c.get("telefone")
@@ -337,18 +349,22 @@ async def _enviar(token: str, a: dict, cid: str, f: dict) -> dict:
     try:
         doc = await zapsign.criar_documento(f"Contrato de honorários - {nome}", pdf_c, sigs, cid)
     except zapsign.SemPlanoAPI:
-        await _mandar_para_subir_a_mao(cid, nome, quem_assina, pdf_c, pdf_p)
+        await _mandar_para_subir_a_mao(cid, nome, quem_assina, pdf_c, pdf_p, pdf_d)
         raise
     docs = [doc["token"]]
     links = [zapsign.link_do_signatario(doc, quem_assina)]
-    if pdf_p:  # procuração é outro documento: só o outorgante assina (o advogado assina só o contrato)
+    # procuração (e a declaração, se pedida) são outros documentos: só o cliente assina (o advogado, só o contrato)
+    for rotulo, pdf in [("Procuração", pdf_p), ("Declaração de hipossuficiência", pdf_d)]:
+        if not pdf:
+            continue
         try:
-            doc2 = await zapsign.criar_documento(f"Procuração - {nome}", pdf_p, sigs[:1], cid)
+            outro = await zapsign.criar_documento(f"{rotulo} - {nome}", pdf, sigs[:1], cid)
         except Exception:
-            await zapsign.apagar(doc["token"])  # nada foi ao cliente: desfaz, para um novo envio não duplicar
+            for t in docs:  # nada foi ao cliente: desfaz, para um novo envio não duplicar
+                await zapsign.apagar(t)
             raise
-        docs.append(doc2["token"])
-        links.append(zapsign.link_do_signatario(doc2, quem_assina))
+        docs.append(outro["token"])
+        links.append(zapsign.link_do_signatario(outro, quem_assina))
 
     link_adv = zapsign.link_do_signatario(doc, pelo_escritorio, exato=True)
     if s.advogado_whatsapp:
@@ -375,7 +391,7 @@ async def _enviar(token: str, a: dict, cid: str, f: dict) -> dict:
                  f"{links[0]}\n\nÉ só abrir, conferir os dados e assinar na tela. Qualquer dúvida, me chama aqui.")
     else:
         texto = (f"Prontinho, {primeiro}! Aqui estão os links para assinar pelo celular:\n"
-                 f"Contrato: {links[0]}\nProcuração: {links[1]}\n\n"
+                 + "\n".join(f"{r}: {lk}" for r, lk in zip(ROTULOS_DOCS, links)) + "\n\n"
                  "É só abrir cada um, conferir os dados e assinar na tela. Qualquer dúvida, me chama aqui.")
     await digisac.enviar_texto(cid, texto, db.get_conversa(cid).get("service_id"))
     log.info("Contrato de %s enviado ao ZapSign (%s)", cid, ", ".join(docs))

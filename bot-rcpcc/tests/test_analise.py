@@ -184,7 +184,8 @@ def test_procuracao_sempre_e_laudo_so_quando_ha_processo(monkeypatch, tmp_path):
     exe = " ".join(b.texto for b in documentos.procuracao({"nome_completo": "Maria"}, "Banco X S.A.", True,
                                                           "defesa_execucao", "1000123-45.2026.8.26.0625"))
     assert "**AÇÃO DE EXECUÇÃO** movida por **BANCO X S.A.**, processo nº 1000123-45.2026.8.26.0625." in exe
-    assert "opor embargos" in exe and "Código de Processo Civil" in exe and "1060" not in exe
+    assert "opor embargos" in exe and "1060" not in exe
+    assert "HIPOSSUFICIÊNCIA" not in exe and "Código de Processo Civil" not in exe  # declaração só se ele pedir
     rev = " ".join(b.texto for b in documentos.procuracao({"nome_completo": "Maria"}, "Banco X", True))
     assert "**AÇÃO DE REVISÃO DE CONTRATO** a ser movida em desfavor de **BANCO X**." in rev and "reconvir" not in rev
 

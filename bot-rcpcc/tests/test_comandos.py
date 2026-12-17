@@ -140,7 +140,8 @@ def test_ordem_completa_pelo_whatsapp(monkeypatch, tmp_path):
     assert {x["name"] for x in corpos[0]["tools"]} == {"buscar_cliente", "ler_conversa", "preparar_contrato",
                                                           "refazer_contrato", "aprovar_e_enviar",
                                                           "enviar_link_assinatura", "guardar_material",
-                                                          "listar_materiais", "apagar_material"}
+                                                          "listar_materiais", "apagar_material",
+                                                          "declaracao_hipossuficiencia"}
     assert "Dr. Rodrigo" in corpos[0]["system"] and "NUNCA peça o telefone" in corpos[0]["system"]
     assert corpos[1]["messages"][2]["content"][0]["type"] == "tool_result"
     # dentro da sessão, a próxima mensagem continua a conversa mesmo sem "Dani"

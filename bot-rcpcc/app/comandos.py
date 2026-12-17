@@ -422,7 +422,19 @@ TOOLS = [{
                    "modelo novo', 'exclui/cancela esse contrato e faz de novo', ou depois de uma correção.",
     "input_schema": {"type": "object", "additionalProperties": False, "required": ["contact_id"], "properties": {
         "contact_id": {"type": "string", "description": "contact_id do cliente (buscar_cliente)"},
-        "primeiro_vencimento": _n("string", "Data da 1ª parcela (ou da entrada), DD/MM/AAAA, se o advogado disse")}},
+        "primeiro_vencimento": _n("string", "Data da 1ª parcela (ou da entrada), DD/MM/AAAA, se o advogado disse"),
+        "so": _n("string", "Só um documento ('me manda só a procuração'): manda só esse, sem link de aprovação "
+                           "novo (o link atual continua valendo e já gera com os dados de agora)",
+                 enum=["contrato", "procuracao", "declaracao", None])}},
+}, {
+    "name": "declaracao_hipossuficiencia",
+    "description": "Faz a declaração de hipossuficiência do cliente, SÓ quando o advogado pedir ('faz a declaração "
+                   "de hipossuficiência do Fulano'). É documento à parte (a procuração nunca leva a declaração): a "
+                   "minuta vai para quem pediu e, ao aprovar, ela vai ao ZapSign junto, só o cliente assina. "
+                   "tirar=true para não mandar mais.",
+    "input_schema": {"type": "object", "additionalProperties": False, "required": ["contact_id"], "properties": {
+        "contact_id": {"type": "string", "description": "contact_id do cliente (buscar_cliente)"},
+        "tirar": {"type": "boolean", "description": "true se ele mandou tirar/não mandar a declaração"}}},
 }, {
     "name": "aprovar_e_enviar",
     "description": "Aprova o contrato pelo WhatsApp (o mesmo que o botão 'Aprovar e enviar' da página) e manda "
@@ -526,8 +538,10 @@ o contrato e a procuração saem no nome do TITULAR (nome, cpf... da ferramenta)
 (1) o contrato sai SEMPRE no modelo oficial do escritório, o que o Dr. Rodrigo aprovou ("Este contrato em 1 minuto", \
 "Em resumo" em cada cláusula, quadro de parcelas); você não recebe nem troca o modelo por aqui (isso é feito no \
 sistema). Na extrajudicial, as cláusulas de processo já saem fora. \
-(2) a procuração vai SEMPRE junto com o contrato, no mesmo envio do ZapSign (judicial: ad judicia et extra; \
-extrajudicial: para negociar com o banco). \
+(2) a procuração vai SEMPRE, como documento separado no ZapSign (judicial: ad judicia et extra; extrajudicial: \
+para negociar), e SEM declaração de hipossuficiência. A declaração só existe quando ele pedir ("faz a declaração \
+de hipossuficiência do Fulano"): declaracao_hipossuficiencia (documento à parte). "Me manda só a procuração" (ou só o \
+contrato, ou só a declaração): refazer_contrato com so. \
 (3) pagamento: "Quanto custa para começar" sai dos honorários; o "Como pagar" fica EM ABERTO até ele (ou a equipe) \
 dizer a forma deste cliente (PIX, boleto, link do cartão...): passe em como_pagar, com as palavras dele (correção \
 com so_corrigir, ou junto no aprovar_e_enviar). Sem isso o contrato não é enviado: se ele mandar aprovar sem dizer, \
@@ -810,6 +824,18 @@ async def _refazer(a: dict) -> dict:
         lead["primeiro_vencimento"] = venc
         db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
     antes = assinatura.situacao(cid)
+    if so := a.get("so"):  # só um documento, sem link de aprovação novo
+        prefixo = {"declaracao": "declaracao-hipossuficiencia"}.get(so, so)
+        if so == "declaracao" and not (lead.get("contratante") or {}).get("hipossuficiencia"):
+            return {"ok": False, "erro": "Este cliente não tem declaração de hipossuficiência. Se ele pediu, use "
+                                         "declaracao_hipossuficiencia."}
+        um = [p for p in await documentos.gerar_pacote(cid, lead, True) if p[0].startswith(prefixo + "-")]
+        for i, (arq, dados, mime) in enumerate(um):
+            await digisac.enviar_arquivo_numero(destino, dados, mime, arq, "Refeito no modelo atual" if i == 0 else "")
+        log.info("Só %s de %s reenviado", so, cid)
+        return {"ok": True, "cliente": nome, "enviados": [p[0] for p in um], "instrucao": (
+            "O documento JÁ foi mandado (só ele). Diga em 1 linha que mandou; o link de aprovação que ele já tem "
+            "continua valendo e gera a versão final com o texto de agora.")}
     pacote = [p for p in await documentos.gerar_pacote(cid, lead, True) if not p[0].startswith("laudo")]
     for i, (arq, dados, mime) in enumerate(pacote):
         await digisac.enviar_arquivo_numero(destino, dados, mime, arq,
@@ -828,6 +854,37 @@ async def _refazer(a: dict) -> dict:
                 "2 linhas que refez no modelo atual e que é só conferir e aprovar."
                 + (" AVISE: o contrato anterior já tinha ido para o ZapSign; ao aprovar o novo, ele deve cancelar o "
                    "anterior no ZapSign para o cliente não assinar os dois." if ja_foi else ""))}
+
+
+async def _declaracao(a: dict) -> dict:
+    """"Dani, faz a declaração de hipossuficiência do Fulano": documento à parte, só quando o advogado pede."""
+    cid = (a.get("contact_id") or "").strip()
+    lead = db.get_lead(cid) if cid else {}
+    c = lead.get("contratante") or {}
+    if not c.get("nome_completo"):
+        return {"ok": False, "erro": "Esse contato não tem contrato em andamento. Busque o cliente (buscar_cliente)."}
+    c["hipossuficiencia"] = not a.get("tirar")
+    lead["contratante"] = c
+    db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
+    if a.get("tirar"):
+        return {"ok": True, "instrucao": "Tirada: a declaração não vai mais para assinatura. Diga isso em 1 linha."}
+    blocos = documentos.declaracao_hipossuficiencia(c)
+    pdf, dx = documentos.render_pdf(blocos), documentos.render_docx(blocos)
+    documentos.salvar(cid, "declaracao-hipossuficiencia", pdf, dx)
+    tag = c["nome_completo"].split(" ")[0].lower()
+    destino = _destino()
+    await digisac.enviar_arquivo_numero(destino, pdf, "application/pdf", f"declaracao-hipossuficiencia-{tag}.pdf",
+                                        "Declaração de hipossuficiência")
+    await digisac.enviar_arquivo_numero(destino, dx, "application/vnd.openxmlformats-officedocument."
+                                        "wordprocessingml.document", f"declaracao-hipossuficiencia-{tag}.docx", "")
+    ja_foi = assinatura.situacao(cid) in ("enviado", "enviando", "assinado", "enviado_manual")
+    return {"ok": True, "pendente": documentos.pendentes(blocos), "instrucao": (
+        "A minuta da declaração JÁ foi mandada (não repita). "
+        + ("AVISE: o contrato já foi para assinatura; a declaração não vai sozinha: ele sobe no ZapSign à mão (só o "
+           "cliente assina) e manda o link para você entregar ao cliente." if ja_foi else
+           "Diga em 1 ou 2 linhas que ela vai ao ZapSign junto com o contrato e a procuração quando ele aprovar "
+           "(só o cliente assina).")
+        + (" Faltam dados do cliente na declaração ([PREENCHER])." if documentos.pendentes(blocos) else ""))}
 
 
 async def _aprovar(a: dict) -> dict:
@@ -863,9 +920,9 @@ async def _enviar_link(a: dict) -> dict:
         return {"ok": False, "erro": "Link inválido: mande o link completo do ZapSign (começa com https://)."}
     rep = documentos.representante(c)
     primeiro = ((rep or {}).get("nome_completo") or c["nome_completo"]).split(" ")[0].title()
-    if len(links) == 2:
+    if len(links) in (2, 3):
         texto = (f"Prontinho, {primeiro}! Aqui estão os links para assinar pelo celular:\n"
-                 f"Contrato: {links[0]}\nProcuração: {links[1]}\n\n"
+                 + "\n".join(f"{r}: {lk}" for r, lk in zip(assinatura.ROTULOS_DOCS, links)) + "\n\n"
                  "É só abrir cada um, conferir os dados e assinar na tela. Qualquer dúvida, me chama aqui.")
     else:
         texto = (f"Prontinho, {primeiro}! Aqui {'está o link' if len(links) == 1 else 'estão os links'} para assinar "
@@ -975,7 +1032,8 @@ async def processar(cid: str, conteudo: list[dict], service_id: str | None = Non
             fn = {"preparar_contrato": _preparar, "buscar_cliente": _buscar, "ler_conversa": _ler_conversa,
                   "refazer_contrato": _refazer, "aprovar_e_enviar": _aprovar,
                   "enviar_link_assinatura": _enviar_link, "guardar_material": _guardar_material,
-                  "listar_materiais": _listar_materiais, "apagar_material": _apagar_material}.get(u.name)
+                  "listar_materiais": _listar_materiais, "apagar_material": _apagar_material,
+                  "declaracao_hipossuficiencia": _declaracao}.get(u.name)
             try:
                 out = await fn(u.input) if fn else {"erro": "ferramenta desconhecida"}
             except Exception as e:

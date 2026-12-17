@@ -1035,23 +1035,32 @@ def procuracao(c: dict, banco: str | None, final: bool = False, tipo: str | None
         Bloco("texto", f"**OUTORGANTE:** {_qualif_cliente(c)}."),
         Bloco("texto", f"**OUTORGADO{'S' if varios else ''}:** {outorgados}."),
         Bloco("texto", poderes),
-        Bloco("subtitulo", "DECLARAÇÃO DE HIPOSSUFICIÊNCIA ECONÔMICA"),
-        Bloco("texto", _declaracao_hipossuficiencia(c)),
-        Bloco("centro", "Por ser esta a expressão da verdade, assino a presente."),
         Bloco("centro", f"{cidade}, {data_extenso()}."),
         Bloco("assinatura", _assinatura_cliente(c, "OUTORGANTE")),
     ]
-    return blocos
+    return blocos  # a declaração de hipossuficiência é outro documento, só quando o advogado pede
 
 
-def _declaracao_hipossuficiencia(c: dict) -> str:
+def declaracao_hipossuficiencia(c: dict) -> list[Bloco]:
+    """Documento à parte, só quando o advogado pede ("faz a declaração de hipossuficiência do Fulano")."""
+    return [
+        Bloco("titulo", "DECLARAÇÃO DE HIPOSSUFICIÊNCIA ECONÔMICA"),
+        Bloco("texto", f"**DECLARANTE:** {_qualif_cliente(c)}."),
+        Bloco("texto", _declaracao_hipossuficiencia(c, "DECLARANTE")),
+        Bloco("centro", "Por ser esta a expressão da verdade, assino a presente."),
+        Bloco("centro", f"{_v(settings().escritorio_cidade)}, {data_extenso()}."),
+        Bloco("assinatura", _assinatura_cliente(c, "DECLARANTE")),
+    ]
+
+
+def _declaracao_hipossuficiencia(c: dict, papel: str = "OUTORGANTE") -> str:
     inicio = ("Sob as penas da lei e para que produza seus jurídicos e legais efeitos, atendendo ao disposto nos arts. "
               "98 e 99 do Código de Processo Civil, especialmente para obter os benefícios da gratuidade da justiça, ")
     fim = ("pagar custas processuais, honorários advocatícios e valores de depósito recursal sem prejuízo do seu "
            "sustento e do de sua família, sendo, desta forma, considerado(a) juridicamente necessitado(a), e requeiro, "
            "portanto, o deferimento da gratuidade da justiça.")
     if rep := representante(c):
-        return (inicio + f"**DECLARO**, na qualidade de {REPRESENTANTES[rep['tipo']][1]} do OUTORGANTE, que ele(a) "
+        return (inicio + f"**DECLARO**, na qualidade de {REPRESENTANTES[rep['tipo']][1]} do {papel}, que ele(a) "
                 "não dispõe de rendimentos suficientes que lhe permitam " + fim)
     return (inicio + "**DECLARO** que não disponho de rendimentos suficientes que me permitam "
             + fim.replace("do seu sustento e do de sua família", "do meu sustento e do de minha família"))
@@ -1495,6 +1504,8 @@ async def gerar_pacote(contact_id: str, lead: dict, fechamento: bool) -> list[tu
         docs = [("contrato", contrato(c, lead.get("banco"), divida, vencimento=primeiro_vencimento(lead), tipo=tipo,
                                       processo=processo, hon=lead.get("honorarios")))]
         docs.append(("procuracao", procuracao(c, lead.get("banco"), tipo=tipo, processo=processo)))
+        if c.get("hipossuficiencia"):  # só quando o advogado pediu
+            docs.append(("declaracao-hipossuficiencia", declaracao_hipossuficiencia(c)))
         for nome, blocos in docs:
             pdf, dx = render_pdf(blocos), render_docx(blocos)
             salvar(contact_id, nome, pdf, dx)

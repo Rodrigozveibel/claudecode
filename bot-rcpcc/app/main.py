@@ -291,12 +291,16 @@ async def buscar_cliente(secret: str = "", nome: str = ""):
 
 
 @app.get("/refazer-contrato")
-async def refazer_contrato(secret: str = "", contact_id: str = "", vencimento: str = ""):
+async def refazer_contrato(secret: str = "", contact_id: str = "", vencimento: str = "", so: str = ""):
     """Mesmo que "Dani, refaz o contrato do Fulano": minutas novas no modelo atual e link de aprovação novo ao
-    advogado (o anterior deixa de valer). vencimento: data da 1ª parcela, DD/MM/AAAA (opcional)."""
+    advogado (o anterior deixa de valer). vencimento: data da 1ª parcela, DD/MM/AAAA (opcional).
+    so=procuracao|contrato|declaracao: manda só esse documento, sem link novo."""
     if secret != settings().webhook_secret or not contact_id:
         raise HTTPException(403)
-    return await comandos._refazer({"contact_id": contact_id, "primeiro_vencimento": vencimento or None})
+    if so and so not in ("procuracao", "contrato", "declaracao"):
+        raise HTTPException(400, "so: procuracao, contrato ou declaracao")
+    return await comandos._refazer({"contact_id": contact_id, "primeiro_vencimento": vencimento or None,
+                                    "so": so or None})
 
 
 @app.get("/enviar-contrato")
@@ -400,6 +404,7 @@ async def amostra(secret: str = "", doc: str = "proposta", tipo: str = "revision
               "contrato": lambda: documentos.contrato(c, lead["banco"], 25000, "15/01/2027", final=True, tipo=tipo,
                                                       processo=processo, hon=hon),
               "procuracao": lambda: documentos.procuracao(c, lead["banco"], final=True, tipo=tipo, processo=processo),
+              "declaracao": lambda: documentos.declaracao_hipossuficiencia(c),
               "laudo": lambda: documentos.pre_laudo(lead, documentos.calcular_laudo(lead, 1.46, "11/2020"), tipo),
               "analise": lambda: documentos.analise_para_lead(lead, analise)}
     if doc not in blocos:

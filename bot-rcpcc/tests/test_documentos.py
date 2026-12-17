@@ -52,7 +52,7 @@ def test_pacote_completo_no_timbrado(monkeypatch, tmp_path):
     proc = "".join(p.extract_text() for p in PdfReader(io.BytesIO(dict((n, b) for n, b, _ in pacote)
                                                                    ["procuracao-maria.pdf"])).pages)
     proc = " ".join(proc.split())
-    assert "em que é réu" not in proc and "98 e 99" in proc
+    assert "em que é réu" not in proc and "98 e 99" not in proc  # declaração de hipossuficiência só se pedida
     assert "CNPJ" not in D.pendencias_escritorio()
 
 
