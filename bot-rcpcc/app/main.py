@@ -325,6 +325,19 @@ async def teste_zapsign(secret: str = "", criar: bool = False, contact_id: str =
     return r
 
 
+@app.get("/contrato-assinado-a-mao")
+async def contrato_assinado_a_mao(secret: str = "", contact_id: str = "", link: str = ""):
+    """Contrato que a equipe subiu e o cliente assinou fora da Dani: marca como assinado, para nada reenviar."""
+    if secret != settings().webhook_secret or not contact_id:
+        raise HTTPException(403)
+    assinatura.marcar_enviado_a_mao(contact_id, link)
+    token = db.kv_get(f"aprov_cid:{contact_id}")
+    a = json.loads(db.kv_get(f"aprov:{token}"))
+    a["status"] = "assinado"
+    db.kv_set(f"aprov:{token}", json.dumps(a, ensure_ascii=False))
+    return {"ok": True, "contrato_do_cliente": assinatura.situacao(contact_id)}
+
+
 def documentos_rep() -> dict:
     from . import documentos
     return documentos.REPRESENTANTES

@@ -287,3 +287,13 @@ def test_teste_de_envio_cria_anexa_e_apaga(monkeypatch, tmp_path):
     async def sem_plano(*a): raise zapsign.SemPlanoAPI("402")
     monkeypatch.setattr(zapsign, "criar_documento", sem_plano)
     assert "Plano de API" in asyncio.run(zapsign.testar_envio())["erro"]
+
+
+def test_contrato_assinado_a_mao_nao_reenvia(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    from app import main
+    assinatura.criar_aprovacao("m9")
+    r = TestClient(main.app).get("/contrato-assinado-a-mao", params={"secret": "x", "contact_id": "m9",
+                                                                     "link": "https://app.zapsign.com.br/verificar/a"})
+    assert r.json()["contrato_do_cliente"] == "assinado"
+    assert "já foi enviado" in asyncio.run(assinatura.aprovar_pelo_whatsapp("m9"))["erros"][0]
