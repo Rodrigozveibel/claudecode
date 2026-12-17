@@ -47,12 +47,39 @@ def equipe() -> dict[str, dict]:
     return json.loads(db.kv_get("contatos_equipe") or "{}")
 
 
+def numeros_equipe() -> list[str]:
+    """Números autorizados: EQUIPE_WHATSAPP (Railway) + os cadastrados no servidor (/equipe), sem repetir."""
+    todos = [*settings().lista("equipe_whatsapp"), *json.loads(db.kv_get("equipe_numeros") or "[]")]
+    vistos, saida = set(), []
+    for n in todos:
+        if len(_ult8(n)) == 8 and _ult8(n) not in vistos:
+            vistos.add(_ult8(n)); saida.append(n)
+    return saida
+
+
+def cadastrar_numero(numero: str) -> bool:
+    d = re.sub(r"\D", "", numero or "")
+    if len(d) < 10:
+        return False
+    lista = [n for n in json.loads(db.kv_get("equipe_numeros") or "[]") if _ult8(n) != _ult8(d)] + [d]
+    db.kv_set("equipe_numeros", json.dumps(lista))
+    return True
+
+
+def descadastrar_numero(numero: str) -> None:
+    alvo = _ult8(numero)
+    db.kv_set("equipe_numeros", json.dumps([n for n in json.loads(db.kv_get("equipe_numeros") or "[]")
+                                            if _ult8(n) != alvo]))
+    db.kv_set("contatos_equipe", json.dumps({c: m for c, m in equipe().items() if _ult8(m.get("numero")) != alvo},
+                                            ensure_ascii=False))
+
+
 def numero_da_equipe(telefone) -> str | None:
-    """O número de EQUIPE_WHATSAPP que é este telefone (compara os 8 últimos dígitos), se houver."""
+    """O número autorizado que é este telefone (compara os 8 últimos dígitos), se houver."""
     alvo = _ult8(telefone)
     if len(alvo) < 8:
         return None
-    return next((n for n in settings().lista("equipe_whatsapp") if _ult8(n) == alvo), None)
+    return next((n for n in numeros_equipe() if _ult8(n) == alvo), None)
 
 
 def registrar_equipe(cid: str, numero: str, nome: str | None = None) -> None:
@@ -77,7 +104,7 @@ def _comandantes() -> set[str]:
 
 def _numeros_proibidos_como_cliente() -> set[str]:
     s = settings()
-    return {_ult8(n) for n in [s.advogado_whatsapp, *s.lista("equipe_whatsapp")] if len(_ult8(n)) == 8}
+    return {_ult8(n) for n in [s.advogado_whatsapp, *numeros_equipe()] if len(_ult8(n)) == 8}
 
 
 def _destino() -> str:

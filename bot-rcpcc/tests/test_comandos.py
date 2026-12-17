@@ -490,3 +490,19 @@ def test_equipe_autorizada_da_ordens_como_o_advogado(monkeypatch, tmp_path):
     # tirou o número do Railway: deixa de mandar
     monkeypatch.setenv("EQUIPE_WHATSAPP", ""); config.settings.cache_clear()
     assert not comandos.eh_comandante("cli1") and comandos.eh_comandante("adv1")
+
+
+def test_equipe_cadastrada_pelo_servidor(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    log = _mocks(monkeypatch)
+    from fastapi.testclient import TestClient
+    from app import main
+    c = TestClient(main.app)
+    assert c.get("/equipe?secret=errado&adicionar=12977771111").status_code == 403
+    assert c.get("/equipe?secret=x&adicionar=123").status_code == 400
+    r = c.get("/equipe?secret=x&adicionar=5512977771111").json()
+    assert r["apresentados"] == 1 and r["numeros"] == ["*********1111"] and "cli1" in r["contatos"]
+    assert "liberou este número" in log["numero"][0][1] and comandos.eh_comandante("cli1")
+    assert c.get("/equipe?secret=x&adicionar=12977771111").json()["apresentados"] == 0  # já conhecido
+    r = c.get("/equipe?secret=x&remover=12977771111").json()
+    assert r["numeros"] == [] and r["contatos"] == {} and not comandos.eh_comandante("cli1")

@@ -344,6 +344,23 @@ def documentos_rep() -> dict:
     return documentos.REPRESENTANTES
 
 
+@app.get("/equipe")
+async def equipe_endpoint(secret: str = "", adicionar: str = "", remover: str = ""):
+    """Quem da equipe dá ordens à Dani. adicionar=número (a Dani se apresenta a ele); remover=número (corta)."""
+    if not secret or secret != settings().webhook_secret:
+        raise HTTPException(403)
+    if adicionar and not comandos.cadastrar_numero(adicionar):
+        raise HTTPException(400, "número inválido: use DDD + número, com ou sem 55")
+    if remover:
+        comandos.descadastrar_numero(remover)
+    apresentados = await _apresentar_equipe() if adicionar else 0
+    oculto = (lambda n: "*" * max(0, len(n) - 4) + n[-4:])
+    return {"ok": True, "apresentados": apresentados,
+            "numeros": [oculto(re.sub(r"\D", "", n)) for n in comandos.numeros_equipe()],
+            "contatos": {cid: {"numero": oculto(re.sub(r"\D", "", m.get("numero") or "")), "nome": m.get("nome")}
+                         for cid, m in comandos.equipe().items()}}
+
+
 @app.get("/amostra")
 async def amostra(secret: str = "", doc: str = "proposta", tipo: str = "revisional", rep: str = ""):
     """PDF de exemplo, com dados fictícios, para conferir o visual (proposta, contrato, procuracao, laudo ou
@@ -975,7 +992,7 @@ async def _apresentar_equipe() -> int:
         return 0
     conhecidos = {comandos._ult8(m.get("numero")) for m in comandos.equipe().values()}
     feitos = 0
-    for numero in s.lista("equipe_whatsapp"):
+    for numero in comandos.numeros_equipe():
         if comandos._ult8(numero) in conhecidos or len(comandos._ult8(numero)) < 8:
             continue
         texto = (f"Oi! Aqui é a {s.nome_assistente}, assistente virtual do {s.nome_escritorio}. O "
@@ -1057,7 +1074,7 @@ async def _atender(cid: str, msgs: list[dict], nota_extra: str | None = None):
         db.salvar_conversa(cid, status="ignorado")
         log.info("Contato %s é um GRUPO; Dani não fala em grupos", cid)
         return
-    proibidos = [n for n in [s.advogado_whatsapp, *s.lista("equipe_whatsapp"), *s.lista("contatos_ignorados")]
+    proibidos = [n for n in [s.advogado_whatsapp, *comandos.numeros_equipe(), *s.lista("contatos_ignorados")]
                  if len(so_digitos(n)) >= 8]
     if len(so_digitos(ctx.telefone)) >= 8 and any(so_digitos(ctx.telefone)[-8:] == so_digitos(n)[-8:]
                                                   for n in proibidos):
