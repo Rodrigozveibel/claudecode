@@ -4,15 +4,14 @@ from __future__ import annotations
 import json
 import time
 import logging
-import mimetypes
-from pathlib import Path
 from dataclasses import dataclass, field
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import anthropic
 
-from . import agenda, assinatura, audio, bacen, clientes, db, digisac, documentos, honorarios, processos, validacao, zapsign
+from . import (agenda, assinatura, audio, bacen, clientes, db, digisac, documentos, honorarios, materiais, processos,
+               validacao, zapsign)
 from .config import settings
 from .prompts import system_prompt
 from .score import pontuar
@@ -526,14 +525,12 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
             return json.dumps(r, ensure_ascii=False)
 
         if nome == "enviar_material":
-            pasta = Path(__file__).resolve().parent.parent / "knowledge" / "materiais"
-            arquivos = sorted(pasta.glob(f"{args['tipo']}*"))[:3] if pasta.exists() else []
+            arquivos = materiais.listar(args["tipo"])
             if not arquivos:
                 return json.dumps({"enviado": False, "instrucao": "Material indisponível. Não mencione que "
                                    "iria enviar; siga a conversa (para checklist, escreva a lista da base)."})
             for i, f in enumerate(arquivos):
-                mime = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
-                await digisac.enviar_arquivo(ctx.contact_id, f.read_bytes(), mime, f.name, ctx.service_id,
+                await digisac.enviar_arquivo(ctx.contact_id, f.read_bytes(), materiais.mime(f), f.name, ctx.service_id,
                                              (args.get("legenda") or "") if i == 0 else "")
             return json.dumps({"enviado": True, "arquivos": [f.name for f in arquivos],
                                "instrucao": "O arquivo já foi enviado; não repita o conteúdo dele."})

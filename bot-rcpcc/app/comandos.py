@@ -26,7 +26,7 @@ import unicodedata
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
-from . import assinatura, db, digisac, documentos, honorarios, imagens, zapsign
+from . import assinatura, db, digisac, documentos, honorarios, imagens, materiais, zapsign
 from .validacao import _padrao_txt
 from .config import settings
 
@@ -322,6 +322,30 @@ TOOLS = [{
                          "contact_id": {"type": "string", "description": "contact_id do cliente (buscar_cliente)"},
                          "link": {"type": "string", "description": "Link(s) de assinatura do cliente, completos, "
                                   "separados por espaço: primeiro o do contrato, depois o da procuração"}}},
+}, {
+    "name": "guardar_material",
+    "description": "Guarda no servidor, como material que você manda aos leads, as fotos/PDFs/vídeos que o advogado "
+                   "acabou de mandar aqui ('Dani, guarda como decisão'). Tipos: decisao (decisão favorável em caso "
+                   "semelhante), depoimentos (avaliação do Google ou depoimento de cliente), apresentacao (material "
+                   "do escritório), checklist (lista de documentos). ANTES de guardar decisão ou depoimento, olhe o "
+                   "arquivo: se aparecer nome completo, CPF ou nº de processo de cliente, avise e só guarde se ele "
+                   "confirmar. Depoimento de cliente precisa de autorização dele: lembre uma vez.",
+    "input_schema": {"type": "object", "additionalProperties": False, "required": ["tipo", "quantos"],
+                     "properties": {
+                         "tipo": {"type": "string", "enum": list(materiais.TIPOS)},
+                         "quantos": _n("integer", "Quantos dos arquivos mais recentes dele guardar com esse tipo "
+                                       "(null = todos os que ele mandou nas últimas 2 horas e ainda não guardei)")}},
+}, {
+    "name": "listar_materiais",
+    "description": "Mostra quais materiais estão guardados (decisões, depoimentos, apresentação, checklist).",
+    "input_schema": {"type": "object", "additionalProperties": False, "properties": {}},
+}, {
+    "name": "apagar_material",
+    "description": "Apaga material guardado: um arquivo pelo número ('apaga a decisão 2') ou todos do tipo.",
+    "input_schema": {"type": "object", "additionalProperties": False, "required": ["tipo", "numero"],
+                     "properties": {
+                         "tipo": {"type": "string", "enum": list(materiais.TIPOS)},
+                         "numero": _n("integer", "Número do arquivo (decisao-2 = 2); null apaga todos do tipo")}},
 }]
 
 
@@ -341,9 +365,12 @@ Hoje é {_hoje_txt()}.
 Hoje você sabe: preparar o contrato de honorários de um cliente que ele fechou e mandar para assinatura \
 (preparar_contrato), corrigir honorários ou dados de um contrato em andamento (preparar_contrato com \
 so_corrigir), refazer as minutas com link de aprovação novo (refazer_contrato), aprovar e enviar para assinatura \
-(aprovar_e_enviar) e mandar ao cliente um link de assinatura feito à mão (enviar_link_assinatura). Você TEM acesso ao Digisac: acha o cliente pelo nome (buscar_cliente) e lê a conversa dele \
+(aprovar_e_enviar), mandar ao cliente um link de assinatura feito à mão (enviar_link_assinatura) e guardar os \
+materiais que você manda aos leads (guardar_material, listar_materiais, apagar_material). Você TEM acesso ao Digisac: acha o cliente pelo nome (buscar_cliente) e lê a conversa dele \
 (ler_conversa). Mensagens marcadas como "do lead" são do advogado; fotos e PDFs que ele mandar são documentos do \
-cliente (RG, CNH, comprovante de endereço): leia os dados deles.
+cliente (RG, CNH, comprovante de endereço): leia os dados deles. Exceção: se ele disser que é decisão, \
+depoimento, avaliação, apresentação ou checklist "para mandar aos leads" ("guarda como decisão"), é material: \
+use guardar_material.
 Regras:
 - Use só o que ele escreveu, o que a busca trouxe, o que está na conversa do cliente ou nos documentos. Nunca \
 invente dado.
@@ -676,6 +703,48 @@ async def _enviar_link(a: dict) -> dict:
     return {"ok": True, "instrucao": f"Diga em 1 linha que o link foi para {primeiro} pelo WhatsApp do escritório."}
 
 
+async def _guardar_material(a: dict) -> dict:
+    adv = db.kv_get("contato_advogado")
+    if not adv:
+        return {"ok": False, "erro": "Não sei qual é o contato do advogado no Digisac."}
+    msgs = await digisac.listar_mensagens(adv, 20)
+    if isinstance(msgs, dict):
+        return {"ok": False, "erro": f"Não consegui ler as mensagens dele ({msgs.get('erro')})."}
+    novos = materiais.pendentes(msgs)
+    if a.get("quantos"):
+        novos = novos[-int(a["quantos"]):]
+    if not novos:
+        return {"ok": False, "erro": "Não achei foto/PDF/vídeo dele das últimas 2 horas ainda não guardado. Peça "
+                "para ele mandar o arquivo aqui e dizer o tipo."}
+    guardados, erros = [], []
+    for m in novos:
+        try:
+            arq = await digisac.baixar_arquivo(m, tentativas=3)
+        except Exception:
+            arq = None
+        if not arq:
+            erros.append("um arquivo não baixou do Digisac")
+            continue
+        r = materiais.guardar(a["tipo"], *arq)
+        if r["ok"]:
+            materiais.marcar_guardado(m["id"], r["arquivo"])
+            guardados.append(r["arquivo"])
+        else:
+            erros.append(r["erro"])
+    return {"ok": bool(guardados), "guardados": guardados, "erros": erros, "materiais_agora": materiais.resumo(),
+            "instrucao": "Confirme em 1 ou 2 linhas o que foi guardado e que você passa a usar com os leads."}
+
+
+async def _listar_materiais(a: dict) -> dict:
+    return {"ok": True, "materiais": materiais.resumo(),
+            "instrucao": "Liste em poucas linhas; tipo sem arquivo = a Dani não usa esse material."}
+
+
+async def _apagar_material(a: dict) -> dict:
+    apagados = materiais.apagar(a["tipo"], a.get("numero"))
+    return {"ok": bool(apagados), "apagados": apagados, "materiais_agora": materiais.resumo()}
+
+
 # ------------------------------------------------------------------ conversa com o advogado
 def _guardar(messages: list[dict], maximo: int = 30) -> list[dict]:
     """Histórico da sessão: sem imagens/PDFs (pesados), no máximo `maximo` mensagens, sempre começando numa mensagem
@@ -730,7 +799,8 @@ async def processar(cid: str, conteudo: list[dict], service_id: str | None = Non
         for u in usos:
             fn = {"preparar_contrato": _preparar, "buscar_cliente": _buscar, "ler_conversa": _ler_conversa,
                   "refazer_contrato": _refazer, "aprovar_e_enviar": _aprovar,
-                  "enviar_link_assinatura": _enviar_link}.get(u.name)
+                  "enviar_link_assinatura": _enviar_link, "guardar_material": _guardar_material,
+                  "listar_materiais": _listar_materiais, "apagar_material": _apagar_material}.get(u.name)
             try:
                 out = await fn(u.input) if fn else {"erro": "ferramenta desconhecida"}
             except Exception as e:

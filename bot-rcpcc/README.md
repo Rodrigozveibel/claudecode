@@ -90,6 +90,8 @@ Do número configurado em `ADVOGADO_WHATSAPP`, escreva para o WhatsApp do escrit
   procuração só com o outorgante (o advogado não assina a procuração). O cliente recebe os dois links.
 - ZapSign sem Plano de API (HTTP 402): o contrato e a procuração finais vão em PDFs separados ao seu WhatsApp; suba
   cada um no ZapSign e mande "Dani, manda estes links pro João: https://... https://..." para ela entregar ao cliente.
+- Materiais para os leads (decisões, depoimentos, apresentação, checklist): mande o arquivo pelo WhatsApp e diga
+  "Dani, guarda como decisão". Ficam no servidor, nunca no GitHub. "Dani, quais materiais tem?" / "apaga a decisão 2".
 - Conferir o ZapSign: `/teste-zapsign?secret=...&criar=1` cria um documento de teste, confere o link e apaga (ninguém recebe nada). Contrato que a equipe subiu à mão e o cliente já assinou:
   `/contrato-assinado-a-mao?secret=...&contact_id=...&link=...` (impede reenvio).
 - A Dani responde ao advogado a qualquer hora, sem precisar começar com "Dani" (`COMANDOS_SO_COM_NOME=true` volta

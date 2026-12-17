@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 
-from . import (agent, assinatura, audio, clientes, comandos, db, digisac, followup, imagens, origem,
+from . import (agent, assinatura, audio, clientes, comandos, db, digisac, followup, imagens, materiais, origem,
                validacao, zapsign)
 from .config import settings
 
@@ -1371,8 +1371,9 @@ async def _rodar_followups(pasta, mimetypes) -> int:
                 log.exception("Follow-up %s/%s falhou para %s; nova tentativa no próximo ciclo",
                               n + 1, followup.TOTAL, c["contact_id"])
             continue
-        if material and pasta.exists():
-            for f in sorted(pasta.glob(f"{material}*"))[:2]:
+        if material:
+            arquivos = [f for f in sorted(pasta.glob(f"{material}*")) if f.is_file()] if pasta.exists() else []
+            for f in (arquivos or materiais.listar(material))[:2]:
                 try:
                     await digisac.enviar_arquivo(c["contact_id"], f.read_bytes(),
                                                  mimetypes.guess_type(f.name)[0] or "application/octet-stream",
