@@ -129,6 +129,8 @@ def test_assinou_avisa_advogado_e_cliente(monkeypatch, tmp_path):
     assert any("CONTRATO ASSINADO" in t and "entrada + 5x" in t and "R$ 2.470,00" in t
                and "Falta a sua assinatura: https://zap/sign/1-1" in t for t in log["advogado"])
     assert "Recebemos a sua assinatura, Maria" in log["cliente"][-1]
+    assert "- Foto do RG ou da CNH" in log["cliente"][-1]  # documentos só agora, depois da assinatura
+    assert "citação" not in log["cliente"][-1]  # revisional: sem processo contra o cliente
     assert asyncio.run(assinatura.verificar_assinaturas()) == 0  # não avisa duas vezes
 
 
@@ -321,3 +323,11 @@ def test_contrato_assinado_a_mao_nao_reenvia(monkeypatch, tmp_path):
                                                                      "link": "https://app.zapsign.com.br/verificar/a"})
     assert r.json()["contrato_do_cliente"] == "assinado"
     assert "já foi enviado" in asyncio.run(assinatura.aprovar_pelo_whatsapp("m9"))["erros"][0]
+
+
+def test_documentos_so_depois_da_assinatura(monkeypatch, tmp_path):
+    from app import prompts
+    _cfg(monkeypatch, tmp_path)
+    assert any("citação" in i for i in assinatura.lista_documentos({"tipo_servico": "defesa_execucao"}))
+    s = prompts.system_prompt(False, False)
+    assert "NUNCA peça foto ou cópia de contrato" in s and "foto do contrato ou um print" not in s

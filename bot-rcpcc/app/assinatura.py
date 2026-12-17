@@ -18,7 +18,7 @@ from datetime import date, datetime, timedelta
 from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo
 
-from . import db, digisac, documentos, honorarios, zapsign
+from . import db, digisac, documentos, honorarios, materiais, zapsign
 from .config import settings
 
 log = logging.getLogger("assinatura")
@@ -356,10 +356,32 @@ def recusar(token: str) -> bool:
 
 
 # ------------------------------------------------------------------ acompanhamento
+def lista_documentos(lead: dict) -> list[str]:
+    """O que pedir ao cliente DEPOIS da assinatura (antes dela, a Dani não pede documento nenhum)."""
+    itens = ["Foto do RG ou da CNH",
+             "Comprovante de residência (conta de luz, água ou telefone)",
+             "Comprovante de renda (holerite, extrato do benefício ou outro)",
+             "Contrato do banco ou print do app com os dados da dívida (se não tiver, a gente pede ao banco)",
+             "Extrato da conta dos últimos 6 meses",
+             "Últimas 3 faturas, se a dívida for de cartão",
+             "Contratos anteriores, se você já renegociou ou juntou dívidas com o banco"]
+    if documentos.tipo_servico(lead) == "defesa_execucao":
+        itens.append("Foto da citação ou de qualquer papel do processo que você recebeu")
+    return itens
+
+
+def boas_vindas_com_documentos(primeiro: str, lead: dict) -> str:
+    s = settings()
+    return (f"Recebemos a sua assinatura, {primeiro}! Seja muito bem-vindo(a) ao {s.nome_escritorio}.\n\n"
+            "Para começarmos o seu caso, me mande por aqui, quando puder (foto pelo celular serve):\n"
+            + "\n".join(f"- {i}" for i in lista_documentos(lead))
+            + "\n\nSe não tiver algum, me avisa que a gente te ajuda a conseguir. As instruções de pagamento a "
+            "nossa equipe envia por aqui.")
+
+
 async def verificar_assinaturas() -> int:
     """Confere no ZapSign os envelopes enviados. Devolve quantos foram assinados nesta rodada."""
     from . import agent  # import tardio: agent importa este módulo
-    s = settings()
     assinados, seguir = 0, []
     for token in _acompanhando():
         a = _carregar(token)
@@ -396,10 +418,15 @@ async def verificar_assinaturas() -> int:
                                          + (f"\nFalta a sua assinatura: {a.get('link_escritorio') or 'veja no ZapSign'}"
                                             if falta_escritorio else ""))
             primeiro = (a.get("signatario") or a["nome"]).split(" ")[0].title()
-            await digisac.enviar_texto(a["cid"], (
-                f"Recebemos a sua assinatura, {primeiro}! Seja muito bem-vindo(a) ao {s.nome_escritorio}. "
-                "Agora a nossa equipe vai te enviar por aqui as instruções de pagamento e os próximos passos."),
-                db.get_conversa(a["cid"]).get("service_id"))
+            sid = db.get_conversa(a["cid"]).get("service_id")
+            await digisac.enviar_texto(a["cid"], boas_vindas_com_documentos(primeiro, lead), sid)
+            for f in materiais.listar("checklist")[:1]:  # se o escritório guardou um checklist próprio
+                try:
+                    await digisac.enviar_arquivo(a["cid"], f.read_bytes(), materiais.mime(f), f.name, sid)
+                except Exception:
+                    log.exception("Falha ao enviar o checklist a %s", a["cid"])
+            lead["documentos_pedidos_em"] = time.time()
+            db.salvar_lead(a["cid"], lead, lead.get("_score"), lead.get("_classificacao"))
         else:
             seguir.append(token)
     db.kv_set("zapsign_envios", json.dumps(seguir))

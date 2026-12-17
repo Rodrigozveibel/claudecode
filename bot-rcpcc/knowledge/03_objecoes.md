@@ -21,8 +21,9 @@ advogada. Nunca prometer resultado, nunca inventar números, casos ou estatísti
   de forma clara e objetiva.
 
 ### "Não sei se tenho documentos suficientes."
-- Não se preocupe, a gente te ajuda a reunir tudo. Os principais são o contrato (ou print do app), extratos e
-  comprovantes de pagamento. Se não tiver o contrato, você tem direito de pedir uma cópia ao banco.
+- Agora você não precisa de nenhum documento: com o que você me contou já dá para seguir. Depois que o nosso
+  contrato estiver assinado, a gente te passa a lista e ajuda a reunir tudo; se faltar algum contrato, o banco é
+  obrigado a fornecer, e a gente pede por você.
 
 ## Objeções comuns
 

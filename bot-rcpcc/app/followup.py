@@ -24,10 +24,10 @@ TOTAL = 3
 # encerrado. coleta_dados (cliente já fechado) tem a despedida própria como 3ª mensagem.
 MENSAGENS: dict[str, list[tuple[str, str | None]]] = {
     "triagem": [
-        ("Oi{nome}! Conseguiu ver minha última mensagem? Se tiver uma foto do contrato ou um print do app do "
-         "banco, pode me mandar que eu já adianto a análise.", None),
-        ("Bom dia{nome}! Muitas vezes a cobrança acima da média só aparece quando alguém olha o contrato com calma. "
-         "A análise inicial aqui é gratuita e sem compromisso. Podemos continuar?", None),
+        ("Oi{nome}! Conseguiu ver minha última mensagem? Me responde quando puder que eu já te explico o que dá "
+         "para fazer no seu caso.", None),
+        ("Bom dia{nome}! Em dívida de banco é comum haver cobrança acima da média de mercado. Me conta quanto está "
+         "a sua dívida hoje, mais ou menos, que eu te digo o que dá para fazer. Podemos continuar?", None),
     ],
     "reuniao": [
         ("Oi{nome}! Conseguiu ver minha mensagem sobre a reunião online com o advogado? É gratuita e "
@@ -45,8 +45,7 @@ MENSAGENS: dict[str, list[tuple[str, str | None]]] = {
     ],
     # cliente que o advogado fechou por fora e ainda não mandou os dados para o contrato
     "coleta_dados": [
-        ("Oi{nome}! Conseguiu separar os dados para o seu contrato? Pode mandar por aqui mesmo, até foto do "
-         "documento serve.", None),
+        ("Oi{nome}! Conseguiu separar os dados para o seu contrato? Pode digitar por aqui mesmo.", None),
         ("Bom dia{nome}! Seu contrato está quase pronto: só faltam os seus dados para eu finalizar e te mandar o "
          "link de assinatura pelo celular.", None),
         ("Oi{nome}! Vou encerrar os lembretes por aqui, mas o seu contrato segue reservado: assim que me mandar os "
