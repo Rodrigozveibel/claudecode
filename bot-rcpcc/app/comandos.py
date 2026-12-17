@@ -435,9 +435,9 @@ da 1ª parcela (ou da entrada) vai em primeiro_vencimento ("amanhã" = a data de
 dia dos meses seguintes. \
 (4) "exclui", "cancela" ou "refaz" o contrato: chame refazer_contrato (o link anterior deixa de valer). Para só \
 desistir, basta ele não aprovar ou tocar "Não aprovar" na página. \
-Depois de uma correção com so_corrigir em contrato cujas minutas já foram ao advogado, chame refazer_contrato para \
-ele receber as minutas certas. Trocar o tipo de serviço de um contrato em andamento ("não é revisional, é distrato") \
-também é so_corrigir (com o tipo e a ação certos) seguido de refazer_contrato.
+A correção com so_corrigir, com os dados do cliente completos, JÁ manda ao advogado as minutas corrigidas e o link \
+novo de aprovação (não chame refazer_contrato depois). Trocar o tipo de serviço de um contrato em andamento ("não é \
+revisional, é distrato") é so_corrigir com o tipo e a ação certos.
 - "Pode mandar", "aprovado", "manda pro Fulano assinar": aprovar_e_enviar. Se o ZapSign recusar por falta do \
 Plano de API, o contrato e a procuração (documentos separados) já foram ao WhatsApp dele para subir à mão; quando ele \
 mandar os links do cliente, use enviar_link_assinatura.
@@ -662,6 +662,15 @@ async def _preparar(a: dict) -> dict:
         return {"ok": True, **resumo, "instrucao": "Corrigido, sem escrever ao cliente. Diga ao advogado, em 1 ou 2 "
                                                    "linhas, o que ficou valendo e que a Dani continua pedindo ao "
                                                    "cliente o que falta."}
+    if so_corrigir and not faltam:  # dados completos: as minutas corrigidas e o link novo vão já ao advogado
+        r = await _refazer({"contact_id": cid})
+        if not r.get("ok"):
+            return r
+        return {"ok": True, **resumo, "minutas": r.get("minutas"), "instrucao": (
+            "Corrigido, sem escrever ao cliente. As minutas corrigidas e o link novo de aprovação JÁ foram ao "
+            "advogado (não repita o link nem chame refazer_contrato). Diga em 1 ou 2 linhas o que ficou valendo e "
+            "que é só conferir e aprovar." + (" " + r["instrucao"].split("AVISE:", 1)[1].strip()
+                                              if "AVISE:" in r.get("instrucao", "") else ""))}
     if pedir_ao_cliente:
         log.info("Contrato de %s: Dani pede os dados ao cliente (%s)%s", cid, ", ".join(faltam),
                  " na mesma conversa" if mesma_conversa else "")

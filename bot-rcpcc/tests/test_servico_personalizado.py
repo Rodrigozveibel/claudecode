@@ -146,3 +146,25 @@ def test_aprovacao_de_servico_personalizado(monkeypatch, tmp_path):
     assert lead["contratante"]["servico"]["acao"] == DISTRATO["acao"] and lead["contratante"]["parcelas"] == 3
     docs = assinatura.lista_documentos(lead)
     assert "Extrato da conta dos últimos 6 meses" not in docs and any("Comprovantes de pagamento" in d for d in docs)
+
+
+def test_trocar_revisional_por_distrato_reenvia_minutas_ao_advogado(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    log = _mocks(monkeypatch)
+    arquivos = []
+
+    async def arquivo(n, dados, mime, nome, legenda=""):
+        arquivos.append((nome, dados)); return {}
+    monkeypatch.setattr(digisac, "enviar_arquivo_numero", arquivo)
+    # o contrato saiu errado como revisional, com os dados do cliente completos
+    db.salvar_lead("c7", {"tipo_servico": "revisional", "banco": "Loteadora Fictícia Ltda.", "honorarios": HON,
+                          "contratante": {**PESSOA, "tipo_servico": "revisional"}}, None, None)
+    r = asyncio.run(comandos._preparar({"contact_id": "c7", "nome": PESSOA["nome_completo"], "so_corrigir": True,
+                                        "tipo_servico": "personalizado", "acao": DISTRATO["acao"],
+                                        "forma_pagamento": "cartao", "honorario_parcelas": 3}))
+    assert r["ok"] and "refazer_contrato" in r["instrucao"] and log["contato"] == []  # nada ao cliente
+    assert [a[0] for a in arquivos if a[0].endswith(".pdf")] == ["contrato-rui.pdf", "procuracao-rui.pdf"]
+    assert any("Aprovar contrato de Rui Exemplo Fictício" in t for _, t in log["numero"])
+    lead = db.get_lead("c7")
+    assert lead["contratante"]["tipo_servico"] == "personalizado" and lead["honorarios"]["fixo"] == 2400
+    assert assinatura.situacao("c7") == "pendente"
