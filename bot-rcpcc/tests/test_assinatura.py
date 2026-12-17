@@ -9,7 +9,8 @@ from app import assinatura, config, db, digisac, documentos, zapsign
 CONTRATANTE = {"nome_completo": "Maria Teste da Silva", "nacionalidade": "brasileira", "estado_civil": "casada",
                "profissao": "professora", "rg": "12.345.678-9", "cpf": "529.982.247-25",
                "endereco_com_cep": "Rua Fictícia, 100, Taubaté/SP, CEP 12000-000", "email": "maria@exemplo.com",
-               "valor_divida": 25000, "forma_pagamento": "parcelado", "parcelas": 10}
+               "valor_divida": 25000, "forma_pagamento": "parcelado", "parcelas": 10,
+               "como_pagar": "PIX na chave CNPJ do escritório"}
 
 
 def _cfg(monkeypatch, tmp_path, **env):
@@ -43,7 +44,7 @@ def _mocks(monkeypatch):
 def _form(**mud):
     f = {k: str(CONTRATANTE.get(k, "")) for k, _ in assinatura.CAMPOS}
     f.update(banco="Banco Fictício S.A.", valor_divida="25.000,00", forma_pagamento="parcelado", parcelas="10",
-             vencimento="2099-01-10")
+             vencimento="2099-01-10", como_pagar="PIX na chave CNPJ do escritório")
     f.update(mud)
     return "&".join(f"{k}={v}" for k, v in f.items()).encode()
 
@@ -154,7 +155,7 @@ def test_fechamento_manda_link_de_aprovacao_ao_advogado(monkeypatch, tmp_path):
 # ------------------------------------------------------------------ contratante com representante
 TITULAR = {"nome_completo": "Marcos Titular Fictício", "cpf": "529.982.247-25",
            "endereco_com_cep": "Rua Fictícia, 100, Taubaté/SP, CEP 12000-000", "valor_divida": 25000,
-           "forma_pagamento": "avista"}
+           "forma_pagamento": "avista", "como_pagar": "PIX na chave CNPJ do escritório"}
 REP = {"tipo": "curador", "nome_completo": "Pedro Curador Fictício", "cpf": "111.444.777-35", "rg": "11.111.111-1",
        "estado_civil": "casado", "profissao": "comerciante", "email": "pedro@exemplo.com",
        "endereco_com_cep": "Rua Fictícia, 200, Taubaté/SP, CEP 12000-000",
@@ -331,3 +332,18 @@ def test_documentos_so_depois_da_assinatura(monkeypatch, tmp_path):
     assert any("citação" in i for i in assinatura.lista_documentos({"tipo_servico": "defesa_execucao"}))
     s = prompts.system_prompt(False, False)
     assert "NUNCA peça foto ou cópia de contrato" in s and "foto do contrato ou um print" not in s
+
+
+def test_como_pagar_fica_em_aberto_ate_o_advogado_dizer(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    log = _mocks(monkeypatch)
+    sem = {k: v for k, v in CONTRATANTE.items() if k != "como_pagar"}
+    db.salvar_lead("c5", {"contratante": sem, "banco": "Banco Fictício S.A."}, None, None)
+    db.get_conversa("c5")
+    token = assinatura.criar_aprovacao("c5")
+    assert "name='como_pagar'" in assinatura.pagina_aprovacao(token)
+    r = asyncio.run(assinatura.aprovar_pelo_whatsapp("c5", "2099-01-10"))
+    assert any("como o cliente vai pagar" in e for e in r["erros"]) and log["docs"] == []
+    r = asyncio.run(assinatura.aprovar_pelo_whatsapp("c5", "2099-01-10", "Boleto bancário em 5x"))
+    assert r.get("ok") and len(log["docs"]) == 2
+    assert db.get_lead("c5")["contratante"]["como_pagar"] == "Boleto bancário em 5x"

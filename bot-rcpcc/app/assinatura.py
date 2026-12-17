@@ -119,6 +119,7 @@ def valores_iniciais(cid: str) -> dict:
     v.update(nacionalidade=c.get("nacionalidade") or "brasileiro(a)", banco=lead.get("banco") or c.get("banco") or "",
              valor_divida=(f"{divida:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") if divida else ""),
              forma_pagamento=c.get("forma_pagamento") or "parcelado",
+             como_pagar=c.get("como_pagar") or "",
              tipo_servico=documentos.tipo_servico(c) if c.get("tipo_servico") else documentos.tipo_servico(lead),
              numero_processo=lead.get("numero_processo") or "",
              parcelas=str(c.get("parcelas") or honorarios.plano(divida, lead.get("honorarios"))["parcelas"]),
@@ -140,7 +141,8 @@ def _vencimento_inicial(lead: dict) -> str:
 def ler_formulario(corpo: bytes) -> dict:
     q = parse_qs(corpo.decode("utf-8", "replace"), keep_blank_values=True)
     extras = [("forma_pagamento", ""), ("parcelas", ""), ("vencimento", ""), ("tipo_servico", ""),
-              ("numero_processo", ""), ("rep_tipo", ""), ("rep_documento", ""), ("servico_judicial", "")]
+              ("numero_processo", ""), ("rep_tipo", ""), ("rep_documento", ""), ("servico_judicial", ""),
+              ("como_pagar", "")]
     extras += [(f"rep_{k}", "") for k, _ in CAMPOS_REP] + [(f"servico_{k}", "") for k, _ in CAMPOS_SERVICO]
     f = {k: (q.get(k) or [""])[0].strip() for k, _ in CAMPOS + extras}
     f["tipo_servico"] = f["tipo_servico"] or "revisional"
@@ -170,6 +172,8 @@ def validar(f: dict, hon: dict | None = None) -> list[str]:
         erros.append("Escolha o tipo de serviço")
     elif f["tipo_servico"] == documentos.OUTRO and not f.get("servico_acao"):
         erros.append("Preencha: ação ou serviço (como vai no contrato)")
+    if not f.get("como_pagar"):
+        erros.append("Preencha: como o cliente vai pagar (PIX, boleto, link do cartão...)")
     if f.get("forma_pagamento") not in ("avista", "parcelado", "cartao"):
         erros.append("Escolha a forma de pagamento")
     if f.get("forma_pagamento") == "cartao":
@@ -230,8 +234,9 @@ SEM_PLANO = ("O ZapSign recusou o envio automático: a conta ainda não tem o Pl
              "(\"Dani, manda estes links pro Fulano: ...\").")
 
 
-async def aprovar_pelo_whatsapp(cid: str, vencimento_iso: str | None = None) -> dict:
-    """"Dani, pode mandar": aprova com os dados que estão na página de aprovação (e a data, se vier)."""
+async def aprovar_pelo_whatsapp(cid: str, vencimento_iso: str | None = None, como_pagar: str | None = None) -> dict:
+    """"Dani, pode mandar": aprova com os dados que estão na página de aprovação (e a data e a forma de pagar, se
+    vierem)."""
     token = db.kv_get(f"aprov_cid:{cid}")
     a = _carregar(token) if token else None
     if a and a["status"] in ("enviado", "enviando", "assinado", "enviado_manual"):
@@ -241,6 +246,8 @@ async def aprovar_pelo_whatsapp(cid: str, vencimento_iso: str | None = None) -> 
     f = valores_iniciais(cid)
     if vencimento_iso:
         f["vencimento"] = vencimento_iso
+    if como_pagar:
+        f["como_pagar"] = como_pagar
     return await aprovar(token, f)
 
 
@@ -285,7 +292,8 @@ async def _enviar(token: str, a: dict, cid: str, f: dict) -> dict:
         parcelas = plano["parcelas"] if plano["entrada_pct"] else int(f["parcelas"])
     elif f["forma_pagamento"] == "cartao":
         parcelas = int(f.get("parcelas") or plano["parcelas"])
-    c.update(forma_pagamento=f["forma_pagamento"], parcelas=parcelas, valor_divida=_brl_para_float(f["valor_divida"]))
+    c.update(forma_pagamento=f["forma_pagamento"], parcelas=parcelas, valor_divida=_brl_para_float(f["valor_divida"]),
+             como_pagar=f.get("como_pagar") or None)
     venc = date.fromisoformat(f["vencimento"]).strftime("%d/%m/%Y")
     tipo, processo = f["tipo_servico"], f.get("numero_processo") or None
     c.update(tipo_servico=tipo, numero_processo=processo)
@@ -566,6 +574,10 @@ placeholder='ex.: termo de curatela, processo nº ...'></div>
 <option value='avista'{sel('avista')}>À vista</option>
 <option value='cartao'{sel('cartao')}>PIX à vista ou parcelado no cartão</option></select></div>
 {parcelas_campo}</div>
+<label for='como_pagar'>Como pagar (vai no contrato)</label>
+<input id='como_pagar' name='como_pagar' value='{e('como_pagar')}'
+placeholder='ex.: PIX na chave CNPJ do escritório; boleto; link do cartão em até 3x'>
+<p class='dica'>Fica em aberto até você (ou a equipe) definir a forma de pagamento deste cliente.</p>
 <label for='vencimento'>Vencimento {'da entrada (ou à vista)' if p['entrada_pct'] else 'da 1ª parcela'}</label>
 <input id='vencimento' name='vencimento' type='date' value='{e('vencimento')}'></div>
 <button class='ok' type='submit'>Aprovar e enviar para assinatura</button></form>

@@ -858,8 +858,8 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
         outra_parte = "o banco"
     sucumbencia = (f" Os honorários que o juiz mandar {outra_parte} pagar ficam com o escritório e não saem do seu "
                    "dinheiro." if judicial else "")
-    como_pagar = f"PIX na chave CNPJ {_v(s.escritorio_cnpj)} ({razao})" + \
-        (" ou cartão de crédito, pelo link que o escritório envia" if cartao else "")
+    # "Como pagar" fica em aberto até o advogado (ou a equipe) dizer à Dani a forma deste cliente
+    como_pagar = " ".join(str(c.get("como_pagar") or "").split()).rstrip(".") or PREENCHER
 
     blocos = [
         Bloco("titulo", "CONTRATO DE PRESTAÇÃO DE SERVIÇOS ADVOCATÍCIOS E HONORÁRIOS"),

@@ -237,7 +237,9 @@ def test_contrato_diz_pix_na_chave_cnpj():
         txt = " ".join(b.texto for b in bl)
         assert "por PIX, na chave CNPJ nº 23.481.388/0001-95, de titularidade do CONTRATADO" in txt
         resumo = dict(next(b for b in bl if b.tipo == "resumo").linhas)
-        assert resumo["Como pagar"] == "PIX na chave CNPJ 23.481.388/0001-95 (R Zveibel Sociedade Individual de Advocacia)"
+        assert resumo["Como pagar"] == documentos.PREENCHER and documentos.pendentes(bl)  # em aberto até definirem
+        bl = documentos.contrato(c | {"como_pagar": "Boleto bancário."}, "Banco X", 25_000, "15/01/2027", tipo=tipo)
+        assert dict(next(b for b in bl if b.tipo == "resumo").linhas)["Como pagar"] == "Boleto bancário"
 
 
 def test_titulo_do_documento_em_preto():

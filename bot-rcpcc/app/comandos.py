@@ -316,6 +316,9 @@ TOOLS = [{
                                                           "(exige contact_id)"},
         "primeiro_vencimento": _n("string", "Data da 1ª parcela (ou da entrada / do à vista) que o advogado disse, "
                                             "DD/MM/AAAA; as demais vencem no mesmo dia dos meses seguintes"),
+        "como_pagar": _n("string", "Como o cliente vai pagar, nas palavras do advogado (vai no 'Como pagar' do "
+                                   "contrato): ex. 'PIX na chave CNPJ do escritório', 'boleto', 'link do cartão em "
+                                   "até 3x'. Só se ele disser; nunca invente."),
     }},
 }, {
     "name": "refazer_contrato",
@@ -333,7 +336,9 @@ TOOLS = [{
                    "'aprovado', 'manda pro Fulano assinar'.",
     "input_schema": {"type": "object", "additionalProperties": False, "required": ["contact_id"], "properties": {
         "contact_id": {"type": "string", "description": "contact_id do cliente (buscar_cliente)"},
-        "primeiro_vencimento": _n("string", "Data da 1ª parcela, DD/MM/AAAA, se o advogado disse")}},
+        "primeiro_vencimento": _n("string", "Data da 1ª parcela, DD/MM/AAAA, se o advogado disse"),
+        "como_pagar": _n("string", "Como o cliente vai pagar, se o advogado disse junto (vai no 'Como pagar' do "
+                                   "contrato)")}},
 }, {
     "name": "enviar_link_assinatura",
     "description": "Manda ao cliente, pelo WhatsApp do escritório, os links de assinatura que o advogado criou à "
@@ -429,8 +434,11 @@ o contrato e a procuração saem no nome do TITULAR (nome, cpf... da ferramenta)
 sistema). Na extrajudicial, as cláusulas de processo já saem fora. \
 (2) a procuração vai SEMPRE junto com o contrato, no mesmo envio do ZapSign (judicial: ad judicia et extra; \
 extrajudicial: para negociar com o banco). \
-(3) pagamento: o contrato já diz PIX na chave CNPJ do escritório (ou boleto/cartão, se o escritório emitir); com \
-forma_pagamento cartao, diz PIX à vista ou parcelado no cartão. A data \
+(3) pagamento: "Quanto custa para começar" sai dos honorários; o "Como pagar" fica EM ABERTO até ele (ou a equipe) \
+dizer a forma deste cliente (PIX, boleto, link do cartão...): passe em como_pagar, com as palavras dele (correção \
+com so_corrigir, ou junto no aprovar_e_enviar). Sem isso o contrato não é enviado: se ele mandar aprovar sem dizer, \
+pergunte como o cliente vai pagar. Com forma_pagamento cartao, a cláusula diz PIX à vista ou parcelado no cartão. \
+A data \
 da 1ª parcela (ou da entrada) vai em primeiro_vencimento ("amanhã" = a data de amanhã); as outras vencem no mesmo \
 dia dos meses seguintes. \
 (4) "exclui", "cancela" ou "refaz" o contrato: chame refazer_contrato (o link anterior deixa de valer). Para só \
@@ -572,6 +580,8 @@ async def _preparar(a: dict) -> dict:
     c["tipo_servico"] = tipo
     if servico:
         c["servico"] = servico
+    if a.get("como_pagar"):
+        c["como_pagar"] = " ".join(a["como_pagar"].split())
     if c.get("cpf") and not honorarios.cpf_valido(c["cpf"]):
         c.pop("cpf")
     if divida:
@@ -732,7 +742,7 @@ async def _aprovar(a: dict) -> dict:
     venc = None
     if a.get("primeiro_vencimento") and not (venc := _data(a["primeiro_vencimento"])):
         return {"ok": False, "erro": "Data da 1ª parcela inválida ou já passou: use DD/MM/AAAA, de hoje em diante."}
-    r = await assinatura.aprovar_pelo_whatsapp(cid, venc)
+    r = await assinatura.aprovar_pelo_whatsapp(cid, venc, " ".join((a.get("como_pagar") or "").split()) or None)
     if r.get("ok"):
         return {"ok": True, "instrucao": "Enviado ao ZapSign: o cliente recebeu o link pelo WhatsApp e o advogado "
                                          "recebeu o link dele para assinar pelo escritório. Diga isso em 1 linha."}

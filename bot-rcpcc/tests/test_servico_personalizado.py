@@ -7,7 +7,8 @@ from app import agent, assinatura, comandos, config, db, digisac, documentos, za
 
 PESSOA = {"nome_completo": "Rui Exemplo Fictício", "nacionalidade": "brasileiro", "estado_civil": "solteiro",
           "profissao": "vendedor", "rg": "12.345.678-9", "cpf": "529.982.247-25",
-          "endereco_com_cep": "Rua Fictícia, 10, Taubaté/SP, CEP 12000-000", "email": "rui@exemplo.com"}
+          "endereco_com_cep": "Rua Fictícia, 10, Taubaté/SP, CEP 12000-000", "email": "rui@exemplo.com",
+          "como_pagar": "PIX à vista ou link do cartão em até 3x"}
 DISTRATO = {"acao": "ação de rescisão contratual (distrato) c/c restituição de valores pagos",
             "resumo": "desfazer a compra do lote e buscar a devolução do que você pagou"}
 HON = {"fixo": 2400, "entrada_pct": 0, "parcelas": 3, "exito_pct": 15}
@@ -168,3 +169,21 @@ def test_trocar_revisional_por_distrato_reenvia_minutas_ao_advogado(monkeypatch,
     lead = db.get_lead("c7")
     assert lead["contratante"]["tipo_servico"] == "personalizado" and lead["honorarios"]["fixo"] == 2400
     assert assinatura.situacao("c7") == "pendente"
+
+
+def test_advogado_diz_como_pagar_e_a_dani_refaz_as_minutas(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    log = _mocks(monkeypatch)
+    arquivos = []
+
+    async def arquivo(n, dados, mime, nome, legenda=""):
+        arquivos.append(nome); return {}
+    monkeypatch.setattr(digisac, "enviar_arquivo_numero", arquivo)
+    sem = {k: v for k, v in PESSOA.items() if k != "como_pagar"}
+    db.salvar_lead("c8", {"tipo_servico": "revisional", "banco": "Banco Fictício S.A.", "valor_divida_atual": 15000,
+                          "contratante": sem}, None, None)
+    r = asyncio.run(comandos._preparar({"contact_id": "c8", "nome": PESSOA["nome_completo"], "so_corrigir": True,
+                                        "como_pagar": "  boleto  bancário em 5x "}))
+    assert r["ok"] and log["contato"] == [] and "contrato-rui.pdf" in arquivos
+    assert db.get_lead("c8")["contratante"]["como_pagar"] == "boleto bancário em 5x"
+    assert assinatura.valores_iniciais("c8")["como_pagar"] == "boleto bancário em 5x"

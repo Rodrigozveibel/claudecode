@@ -89,7 +89,9 @@ Do número configurado em `ADVOGADO_WHATSAPP`, escreva para o WhatsApp do escrit
 - Data da 1ª parcela: "a primeira vence amanhã" (ou DD/MM): já sai na minuta e na página de aprovação.
 - Refazer: "Dani, refaz o contrato do João" gera minutas novas no modelo atual e um link de aprovação novo (o anterior
   deixa de valer). Pelo navegador: `/refazer-contrato?secret=...&contact_id=...&vencimento=DD/MM/AAAA`.
-- Pagamento: o contrato diz PIX na chave CNPJ do escritório (ou boleto/cartão, se o escritório emitir).
+- Pagamento: "Quanto custa para começar" sai dos honorários; o "Como pagar" fica em aberto até você dizer a forma
+  deste cliente ("Dani, no contrato do João, ele paga por boleto" ou "pode mandar pro João, PIX à vista") ou preencher
+  na página de aprovação. Sem isso o contrato não vai para assinatura.
 - Aprovar pelo WhatsApp: "Dani, pode mandar pro João" (o mesmo que o botão da página).
 - Contrato e procuração vão ao ZapSign como documentos separados: o contrato com o cliente e o advogado; a
   procuração só com o outorgante (o advogado não assina a procuração). O cliente recebe os dois links.
