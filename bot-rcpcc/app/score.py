@@ -8,6 +8,9 @@ from datetime import date
 
 MODALIDADES_FORTES = {"veiculo", "pessoal_nao_consignado", "cartao_rotativo", "cartao_parcelado",
                       "cheque_especial"}
+# produtos de conta corrente: com dívida acima do mínimo, o levantamento verbal basta para seguir (sem foto do
+# contrato). Pedir documento antes de fechar faz o lead sumir; os documentos vêm depois da contratação.
+CONTA_CORRENTE = {"pessoal_nao_consignado", "cartao_rotativo", "cartao_parcelado", "cheque_especial"}
 
 
 def pontuar(d: dict) -> tuple[int, str, list[str]]:
@@ -32,6 +35,9 @@ def pontuar(d: dict) -> tuple[int, str, list[str]]:
 
     if d.get("modalidade") in MODALIDADES_FORTES:
         pts += 5
+    from .config import settings
+    if valor >= settings().valor_minimo_caso and d.get("modalidade") in CONTA_CORRENTE and potencial != "fraco":
+        pts += 30; motivos.append("produto de conta corrente acima do mínimo: viável com o levantamento verbal")
     if d.get("tem_seguro_ou_tarifas"):
         pts += 10; motivos.append("seguro/tarifas embutidos (Temas 958/972 STJ)")
     if d.get("tem_contrato_em_maos"):
@@ -52,7 +58,6 @@ def pontuar(d: dict) -> tuple[int, str, list[str]]:
     if d.get("decisor") is False:
         pts -= 15; motivos.append("quem fala não é o titular")
 
-    from .config import settings
     if valor and valor < settings().valor_minimo_caso:
         bloqueios.append(f"valor abaixo do mínimo de R$ {settings().valor_minimo_caso:,.0f}".replace(",", "."))
 

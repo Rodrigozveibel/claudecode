@@ -142,3 +142,16 @@ def test_contato_conhecido():
     assert _contato_conhecido({"isMyContact": True})
     assert _contato_conhecido({"defaultUserId": "abc"})
     assert not _contato_conhecido({"name": "~€", "internalName": None, "isMyContact": False, "personId": None})
+
+
+def test_levantamento_verbal_basta_para_produto_de_conta_corrente():
+    # cartão de R$ 35 mil, sem foto do contrato e sem análise de taxa: dá para seguir (antes ficava "frio")
+    _, classe, motivos = score.pontuar({"valor_divida_atual": 35_000, "modalidade": "cartao_rotativo"})
+    assert classe == "quente" and any("levantamento verbal" in m for m in motivos)
+    # taxa já conferida e dentro da média: não ganha o bônus
+    _, classe, _ = score.pontuar({"valor_divida_atual": 35_000, "modalidade": "cartao_rotativo",
+                                  "potencial_juros": "fraco"})
+    assert classe != "quente"
+    # consignado não é produto de conta corrente
+    _, classe, _ = score.pontuar({"valor_divida_atual": 35_000, "modalidade": "consignado_inss"})
+    assert classe != "quente"

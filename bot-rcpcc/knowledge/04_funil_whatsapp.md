@@ -8,13 +8,17 @@ REVISÃO DE CONTRATOS BANCÁRIOS. Pode me contar um pouquinho sobre o seu caso?"
 ## 2. Qualificação (uma pergunta por vez)
 - "Certo, entendi. Você precisa de ajuda para REVISAR SUAS DÍVIDAS BANCÁRIAS. Só preciso fazer mais algumas
   perguntas para te indicar a solução mais adequada, tudo bem?"
-- "Hoje suas dívidas são de quais tipos de contrato? (cartão de crédito, empréstimo pessoal, consignado, empréstimo
-  com garantia, financiamento imobiliário ou de veículo)"
+- "Suas dívidas são com qual banco (ou quais bancos)?"
+- "Hoje suas dívidas são de quais tipos de contrato? (cartão de crédito, cheque especial, empréstimo pessoal,
+  consignado, empréstimo com garantia, financiamento imobiliário ou de veículo)"
 - "Qual é o valor da dívida acumulado hoje, mais ou menos?"
 - "Você está com parcelas em atraso? Desde quando?"
 - "Já recebeu alguma cobrança do banco, extrajudicial ou judicial?"
+- "Você já renegociou com o banco ou assinou alguma confissão de dívida/refinanciamento?" (se sim, não é
+  problema: a renegociação não impede rever os contratos anteriores, Súmula 286 do STJ)
 - "Seus cartões de crédito ou débito foram bloqueados pelo banco?"
-- "Você consegue me mandar uma foto do seu contrato? Se não tiver, um print do app do banco já ajuda."
+- Opcional, uma vez só: "Se tiver à mão, um print do app do banco ajuda. Se não tiver, seguimos assim mesmo."
+  (o levantamento é verbal; documento nunca trava o atendimento: os documentos vêm depois da contratação)
 
 ## Fora do escopo
 "Entendi, [nome]. Infelizmente o seu caso está fora do nosso escopo de trabalho atual, e eu prefiro ser sincera com

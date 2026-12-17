@@ -36,7 +36,9 @@ LEAD_FIELDS = {
     "cidade_uf": _nullable("string", "Cidade/UF"),
     "banco": _nullable("string", "Banco/financeira"),
     # o modo strict da API não aceita enum com tipo ["string","null"]: "nao_informada" faz o papel do null
-    "modalidade": {"type": "string", "description": "Modalidade (nao_informada se ainda não souber)",
+    "modalidade": {"type": "string", "description": "Modalidade (nao_informada se ainda não souber). Várias dívidas: "
+                   "a de maior valor. Confissão de dívida, renegociação ou refinanciamento feito com o banco "
+                   "(juntou cheque especial, cartão e empréstimo): pessoal_nao_consignado",
                    "enum": [*bacen.SERIES.keys(), "outro", "nao_informada"]},
     "mes_contratacao": _nullable("string", "MM/AAAA"),
     "ano_contrato": _nullable("integer", "Ano do contrato"),
