@@ -88,6 +88,9 @@ Do número configurado em `ADVOGADO_WHATSAPP`, escreva para o WhatsApp do escrit
 - Aprovar pelo WhatsApp: "Dani, pode mandar pro João" (o mesmo que o botão da página).
 - ZapSign sem Plano de API (HTTP 402): o contrato e a procuração finais vão num PDF só ao seu WhatsApp; suba no
   ZapSign pelo app e mande "Dani, manda este link pro João: https://..." para ela entregar ao cliente.
+- Conferir o ZapSign: `/teste-zapsign?secret=...&criar=1` cria um envelope de teste, anexa uma folha, confere o link
+  e apaga (ninguém recebe nada). Contrato que a equipe subiu à mão e o cliente já assinou:
+  `/contrato-assinado-a-mao?secret=...&contact_id=...&link=...` (impede reenvio).
 - A Dani responde ao advogado a qualquer hora, sem precisar começar com "Dani" (`COMANDOS_SO_COM_NOME=true` volta
   a exigir), e guarda o contexto da conversa por 12 horas.
 - A Dani escreve ao cliente pelo número do escritório. Se faltarem dados (CPF, RG, endereço...), ela mesma pede e, com
