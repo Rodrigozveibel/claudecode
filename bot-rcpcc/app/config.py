@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     webhook_secret: str = ""
 
     advogado_whatsapp: str = ""
+    # números da equipe (separados por vírgula) que dão à Dani as mesmas ordens que o advogado ("Dani, ...")
+    equipe_whatsapp: str = ""
 
     # ===== Origem do lead: quando o robô entra no fluxo RCPCC =====
     # Conexões (serviceId) dedicadas à campanha RCPCC: tudo que chega nelas é RCPCC.

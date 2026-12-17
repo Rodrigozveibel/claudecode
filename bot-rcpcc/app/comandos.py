@@ -23,6 +23,7 @@ import re
 import base64
 import time
 import unicodedata
+from contextvars import ContextVar
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -33,6 +34,68 @@ from .config import settings
 log = logging.getLogger("comandos")
 
 SESSAO = 12 * 3600  # a conversa com o advogado guarda o contexto por 12 horas
+_quem: ContextVar[str | None] = ContextVar("quem_ordena", default=None)  # contato que deu a ordem em curso
+
+
+# ---------------------------------------------------------------- quem pode dar ordens
+def _ult8(t) -> str:
+    return re.sub(r"\D", "", str(t or ""))[-8:]
+
+
+def equipe() -> dict[str, dict]:
+    """Contatos da equipe autorizados (EQUIPE_WHATSAPP): {contact_id: {"numero", "nome"}}."""
+    return json.loads(db.kv_get("contatos_equipe") or "{}")
+
+
+def numero_da_equipe(telefone) -> str | None:
+    """O número de EQUIPE_WHATSAPP que é este telefone (compara os 8 últimos dígitos), se houver."""
+    alvo = _ult8(telefone)
+    if len(alvo) < 8:
+        return None
+    return next((n for n in settings().lista("equipe_whatsapp") if _ult8(n) == alvo), None)
+
+
+def registrar_equipe(cid: str, numero: str, nome: str | None = None) -> None:
+    e = {k: v for k, v in equipe().items() if _ult8(v.get("numero")) != _ult8(numero)}  # número mudou de contato
+    e[cid] = {"numero": numero, "nome": nome or (e.get(cid) or {}).get("nome")}
+    db.kv_set("contatos_equipe", json.dumps(e, ensure_ascii=False))
+
+
+def eh_comandante(cid: str | None) -> bool:
+    """Quem dá ordens à Dani: o advogado e a equipe autorizada (com número ainda em EQUIPE_WHATSAPP)."""
+    if not cid:
+        return False
+    if cid == db.kv_get("contato_advogado"):
+        return True
+    membro = equipe().get(cid)
+    return bool(membro and numero_da_equipe(membro.get("numero")))
+
+
+def _comandantes() -> set[str]:
+    return {c for c in [db.kv_get("contato_advogado"), *equipe()] if c}
+
+
+def _numeros_proibidos_como_cliente() -> set[str]:
+    s = settings()
+    return {_ult8(n) for n in [s.advogado_whatsapp, *s.lista("equipe_whatsapp")] if len(_ult8(n)) == 8}
+
+
+def _destino() -> str:
+    """WhatsApp de quem deu a ordem (minutas e links de aprovação vão para ele): equipe ou advogado."""
+    membro = equipe().get(_quem.get() or "")
+    return (membro or {}).get("numero") or settings().advogado_whatsapp
+
+
+def _quem_fala() -> str:
+    membro = equipe().get(_quem.get() or "")
+    if not membro:
+        return ""
+    s = settings()
+    nome = (membro.get("nome") or "alguém da equipe").split(" ")[0].title()
+    return (f"\nAGORA quem fala com você é {nome}, da equipe do escritório, autorizada pelo "
+            f"{s.nome_tratamento_advogado} a dar as mesmas ordens que ele. Chame pelo nome. Nas regras abaixo, "
+            f"\"ele\" e \"o advogado\" valem para quem está falando; minutas e links de aprovação vão para o "
+            "WhatsApp de quem pediu.")
 SEM_RESPOSTA = "[SEM RESPOSTA]"
 CAMPOS_CONTRATANTE = {"nome_completo": "nome completo", "cpf": "CPF", "rg": "RG", "estado_civil": "estado civil",
                       "profissao": "profissão", "endereco_com_cep": "endereço com CEP", "email": "e-mail"}
@@ -50,8 +113,13 @@ def chamou_a_dani(conteudo: list[dict]) -> bool:
     return any(padrao.search(_txt(b.get("text", ""))) for b in conteudo if b.get("type") == "text")
 
 
+def _chave_sessao() -> str:
+    quem = _quem.get()
+    return f"admin_sessao:{quem}" if quem and quem in equipe() else "admin_sessao"  # uma conversa por pessoa
+
+
 def _sessao() -> dict:
-    s = json.loads(db.kv_get("admin_sessao") or "{}")
+    s = json.loads(db.kv_get(_chave_sessao()) or "{}")
     return s if s.get("ate", 0) > time.time() else {}
 
 
@@ -138,7 +206,6 @@ async def _buscar(a: dict) -> dict:
     palavras = _palavras(termo)
     if not palavras:
         return {"ok": False, "erro": "Diga um nome (ou parte do nome) do cliente para eu procurar."}
-    advogado = db.kv_get("contato_advogado")
     leads = {r["contact_id"]: r for r in db.listar_leads()}
     locais = {cid: _pontos(palavras, _nomes_do_lead(r["dados"]), _resto_do_lead(r["dados"]))
               for cid, r in leads.items()}
@@ -151,7 +218,7 @@ async def _buscar(a: dict) -> dict:
         passos.append(f"erro {type(e).__name__}")
         do_digisac = {}
     candidatos = []
-    for cid in {*locais, *do_digisac} - {advogado, None}:
+    for cid in {*locais, *do_digisac} - _comandantes() - {None}:
         contato = do_digisac.get(cid)
         if contato is None:
             try:
@@ -196,7 +263,7 @@ IMAGEM = {"image/jpeg", "image/png", "image/webp", "image/gif"}
 async def _ler_conversa(a: dict) -> list[dict] | dict:
     """Últimas mensagens da conversa do cliente (texto) e as últimas fotos/PDFs que ele mandou."""
     cid = (a.get("contact_id") or "").strip()
-    if not cid or cid == db.kv_get("contato_advogado"):
+    if not cid or cid in _comandantes():
         return {"ok": False, "erro": "Informe o contact_id que veio do buscar_cliente."}
     msgs = await digisac.listar_mensagens(cid, 40)
     if isinstance(msgs, dict):
@@ -538,15 +605,16 @@ async def _preparar(a: dict) -> dict:
         contato = await digisac.get_contato(contato_id)
         if not contato:
             return {"ok": False, "erro": "Contato não achado no Digisac. Busque de novo (buscar_cliente)."}
-        if contato.get("isGroup") or contato_id == db.kv_get("contato_advogado"):
-            return {"ok": False, "erro": "Esse contato é um grupo ou o número do próprio advogado. Busque de novo."}
+        if contato.get("isGroup") or contato_id in _comandantes():
+            return {"ok": False, "erro": "Esse contato é um grupo ou o número do advogado ou da equipe. Busque de "
+                                         "novo."}
         numero = numero or _telefone(digisac.numero_do_contato(contato))
     elif so_corrigir:
         return {"ok": False, "erro": "Para corrigir, ache o cliente com buscar_cliente e mande o contact_id."}
     elif not numero:
         return {"ok": False, "erro": "Sem o cliente: chame buscar_cliente com o nome (ou peça o WhatsApp com DDD)."}
-    if numero and _telefone(s.advogado_whatsapp) == numero:
-        return {"ok": False, "erro": "Esse é o número do próprio advogado. Busque o cliente de novo."}
+    if numero and _ult8(numero) in _numeros_proibidos_como_cliente():
+        return {"ok": False, "erro": "Esse é o número do advogado ou de alguém da equipe. Busque o cliente de novo."}
     if not zapsign.configurado():
         return {"ok": False, "erro": "ZapSign não configurado (falta ZAPSIGN_API_TOKEN no Railway)."}
     antes = db.get_lead(contato_id) if contato_id else {}
@@ -706,7 +774,8 @@ async def _refazer(a: dict) -> dict:
     if not nome:
         return {"ok": False, "erro": "Esse contato não tem contrato em andamento. Ache o cliente com buscar_cliente e "
                                      "mande o contact_id; se o contrato ainda não foi pedido, use preparar_contrato."}
-    if not s.advogado_whatsapp:
+    destino = _destino()
+    if not destino:
         return {"ok": False, "erro": "Falta ADVOGADO_WHATSAPP no Railway para mandar as minutas."}
     if a.get("primeiro_vencimento"):
         if not (venc := _data(a["primeiro_vencimento"])):
@@ -716,12 +785,12 @@ async def _refazer(a: dict) -> dict:
     antes = assinatura.situacao(cid)
     pacote = [p for p in await documentos.gerar_pacote(cid, lead, True) if not p[0].startswith("laudo")]
     for i, (arq, dados, mime) in enumerate(pacote):
-        await digisac.enviar_arquivo_numero(s.advogado_whatsapp, dados, mime, arq,
+        await digisac.enviar_arquivo_numero(destino, dados, mime, arq,
                                             "Minutas refeitas no modelo atual" if i == 0 else "")
     token = assinatura.criar_aprovacao(cid)
     venc_txt = documentos.primeiro_vencimento(lead)
     await digisac.enviar_texto_numero(
-        s.advogado_whatsapp,
+        destino,
         f"*Aprovar contrato de {nome}* (refeito)\nConfira as minutas acima e aprove com um toque; o link anterior "
         f"deixou de valer." + (f" 1º vencimento: {venc_txt}." if venc_txt else "") + f"\n{assinatura.link(token)}")
     log.info("Contrato de %s refeito; novo link de aprovação", cid)
@@ -782,9 +851,9 @@ async def _enviar_link(a: dict) -> dict:
 
 
 async def _guardar_material(a: dict) -> dict:
-    adv = db.kv_get("contato_advogado")
+    adv = _quem.get() or db.kv_get("contato_advogado")
     if not adv:
-        return {"ok": False, "erro": "Não sei qual é o contato do advogado no Digisac."}
+        return {"ok": False, "erro": "Não sei qual é o contato de quem mandou o arquivo no Digisac."}
     msgs = await digisac.listar_mensagens(adv, 20)
     if isinstance(msgs, dict):
         return {"ok": False, "erro": f"Não consegui ler as mensagens dele ({msgs.get('erro')})."}
@@ -855,6 +924,7 @@ async def processar(cid: str, conteudo: list[dict], service_id: str | None = Non
     """Trata uma mensagem do advogado. Devolve o texto enviado a ele (None se não era com a Dani)."""
     from . import agent  # import tardio: agent é pesado e importa outros módulos
     s = settings()
+    _quem.set(cid)
     sessao = _sessao()
     if not sessao and s.comandos_so_com_nome and not chamou_a_dani(conteudo):
         trecho = " ".join(b.get("text", "") for b in conteudo if b.get("type") == "text")[-120:]
@@ -864,7 +934,7 @@ async def processar(cid: str, conteudo: list[dict], service_id: str | None = Non
     texto = ""
     for _ in range(8):
         resp = await agent.client().beta.messages.create(
-            model=s.claude_model, max_tokens=4000, system=_system(), tools=TOOLS, messages=messages,
+            model=s.claude_model, max_tokens=4000, system=_system() + _quem_fala(), tools=TOOLS, messages=messages,
             output_config={"effort": "medium"}, betas=["server-side-fallback-2026-07-01"], fallbacks="default")
         messages.append({"role": "assistant",
                          "content": [b.model_dump(mode="json", exclude_none=True) for b in resp.content]})
@@ -887,8 +957,8 @@ async def processar(cid: str, conteudo: list[dict], service_id: str | None = Non
             resultados.append({"type": "tool_result", "tool_use_id": u.id,
                                "content": out if isinstance(out, list) else json.dumps(out, ensure_ascii=False)})
         messages.append({"role": "user", "content": resultados})
-    db.kv_set("admin_sessao", json.dumps({"ate": time.time() + SESSAO, "hist": _guardar(agent._sem_thinking(messages))},
-                                         ensure_ascii=False))
+    db.kv_set(_chave_sessao(), json.dumps({"ate": time.time() + SESSAO,
+                                           "hist": _guardar(agent._sem_thinking(messages))}, ensure_ascii=False))
     if SEM_RESPOSTA in texto or not texto.strip():
         return None
     await digisac.enviar_texto(cid, texto, service_id)

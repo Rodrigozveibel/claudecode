@@ -72,6 +72,10 @@ Lead (WhatsApp) -> Digisac -> webhook -> este servidor
 
 ## Ordens do advogado à Dani
 
+Equipe: os números em `EQUIPE_WHATSAPP` (Railway, separados por vírgula) dão as mesmas ordens que o advogado. Ao
+salvar a variável, o servidor reinicia e a Dani se apresenta uma vez a cada número novo; minutas e links de aprovação
+vão para o WhatsApp de quem pediu. Tirar o número da variável corta o acesso.
+
 Do número configurado em `ADVOGADO_WHATSAPP`, escreva para o WhatsApp do escritório começando com "Dani" (texto,
 áudio ou fotos dos documentos do cliente):
 

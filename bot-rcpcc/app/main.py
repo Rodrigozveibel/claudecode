@@ -48,7 +48,8 @@ async def _lifespan(_app):
     db.conn()
     tasks = [asyncio.create_task(_loop_followup()), asyncio.create_task(_loop_lembrete_reuniao()),
              asyncio.create_task(_loop_zapsign()), asyncio.create_task(_loop_repescagem()),
-             asyncio.create_task(_loop_assumir()), asyncio.create_task(_loop_retentar())]
+             asyncio.create_task(_loop_assumir()), asyncio.create_task(_loop_retentar()),
+             asyncio.create_task(_apresentar_equipe())]
     yield
     for t in tasks:
         t.cancel()
@@ -608,7 +609,7 @@ async def webhook(request: Request, secret: str = ""):
             db.kv_set(f"dani_assumiu:{cid}", "")
             log.info("Equipe falou com %s (usuário %s); Dani fora desta conversa", cid, m.get("userId"))
         return {"ok": True}
-    eh_advogado = cid == db.kv_get("contato_advogado")
+    eh_advogado = comandos.eh_comandante(cid)  # o advogado ou alguém da equipe autorizada
     if eh_advogado and not s.comandos_advogado:
         return {"ok": True}  # número que recebe os avisos de lead: nunca é atendido pela Dani
     if not eh_advogado:
@@ -726,7 +727,7 @@ async def _falhou(cid: str, msgs: list[dict], nota: str | None, e: Exception) ->
     grave = _erro_grave(e)
     if grave:
         await _avisar_ia_fora(grave)
-    if cid == db.kv_get("contato_advogado"):
+    if comandos.eh_comandante(cid):
         return  # ordem do advogado não é refeita horas depois: o aviso pede para repetir
     d = _ret().get(cid) or {"em": time.time(), "msgs": [], "nota": None, "tentativas": 0}
     ids = {x.get("id") for x in d["msgs"]}
@@ -965,6 +966,36 @@ async def _anuncio_tardio(cid: str, conv: dict, forcar: bool = False) -> dict | 
     return None
 
 
+async def _apresentar_equipe() -> int:
+    """Número novo em EQUIPE_WHATSAPP: a Dani se apresenta a ele uma vez e já fica sabendo qual é o contato (assim
+    a primeira ordem não se perde num chamado aberto). Roda ao subir o servidor (o Railway reinicia ao mudar a
+    variável). Devolve quantos apresentou."""
+    s = settings()
+    if not s.comandos_advogado:
+        return 0
+    conhecidos = {comandos._ult8(m.get("numero")) for m in comandos.equipe().values()}
+    feitos = 0
+    for numero in s.lista("equipe_whatsapp"):
+        if comandos._ult8(numero) in conhecidos or len(comandos._ult8(numero)) < 8:
+            continue
+        texto = (f"Oi! Aqui é a {s.nome_assistente}, assistente virtual do {s.nome_escritorio}. O "
+                 f"{s.nome_tratamento_advogado} liberou este número para me dar as mesmas ordens que ele: é só "
+                 "começar a mensagem com \"Dani\". Exemplos: \"Dani, prepara o contrato do Fulano\", \"Dani, no "
+                 "contrato do Fulano, ele paga por boleto\", \"Dani, pode mandar pro Fulano assinar\".")
+        try:
+            r = await digisac.enviar_texto_numero(numero, texto)
+        except Exception:
+            log.exception("Falha ao apresentar a Dani ao número da equipe")
+            continue
+        if isinstance(r, dict) and r.get("contactId"):
+            comandos.registrar_equipe(r["contactId"], numero)
+            db.get_conversa(r["contactId"])
+            db.salvar_conversa(r["contactId"], status="ignorado")  # nunca atendida como lead
+            feitos += 1
+            log.info("Número da equipe registrado (contato %s)", r["contactId"])
+    return feitos
+
+
 async def _comando_advogado(cid: str, msgs: list[dict]) -> None:
     conteudo, _ = await _montar_conteudo(msgs)
     try:
@@ -977,7 +1008,7 @@ async def _comando_advogado(cid: str, msgs: list[dict]) -> None:
 
 async def _atender(cid: str, msgs: list[dict], nota_extra: str | None = None):
     s = settings()
-    if s.comandos_advogado and cid == db.kv_get("contato_advogado"):
+    if s.comandos_advogado and comandos.eh_comandante(cid):
         return await _comando_advogado(cid, msgs)
     conv = db.get_conversa(cid)
     lead = db.get_lead(cid)
@@ -1026,12 +1057,17 @@ async def _atender(cid: str, msgs: list[dict], nota_extra: str | None = None):
         db.salvar_conversa(cid, status="ignorado")
         log.info("Contato %s é um GRUPO; Dani não fala em grupos", cid)
         return
-    proibidos = [n for n in [s.advogado_whatsapp, *s.lista("contatos_ignorados")] if len(so_digitos(n)) >= 8]
+    proibidos = [n for n in [s.advogado_whatsapp, *s.lista("equipe_whatsapp"), *s.lista("contatos_ignorados")]
+                 if len(so_digitos(n)) >= 8]
     if len(so_digitos(ctx.telefone)) >= 8 and any(so_digitos(ctx.telefone)[-8:] == so_digitos(n)[-8:]
                                                   for n in proibidos):
         db.salvar_conversa(cid, status="ignorado")
         if s.advogado_whatsapp and so_digitos(ctx.telefone)[-8:] == so_digitos(s.advogado_whatsapp)[-8:]:
             db.kv_set("contato_advogado", cid)
+            if s.comandos_advogado:
+                return await _comando_advogado(cid, msgs)
+        elif num := comandos.numero_da_equipe(ctx.telefone):  # equipe autorizada: ordens como o advogado
+            comandos.registrar_equipe(cid, num, contato.get("name"))
             if s.comandos_advogado:
                 return await _comando_advogado(cid, msgs)
         log.info("Contato %s (%s) está na lista de números ignorados; Dani não responde", cid, ctx.telefone)
@@ -1194,7 +1230,7 @@ async def _dani_assume(cid: str) -> int:
         desde = conv.get("aguardando_desde") or 0
         if not desde:
             return 0
-        if conv["status"] == "ignorado" or cid == db.kv_get("contato_advogado"):
+        if conv["status"] == "ignorado" or comandos.eh_comandante(cid):
             db.salvar_conversa(cid, aguardando_desde=0)
             return 0
         msgs = await digisac.listar_mensagens(cid, 25)

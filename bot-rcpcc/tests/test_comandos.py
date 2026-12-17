@@ -104,7 +104,7 @@ def test_acima_do_limite_exige_honorario_e_numero_valido(monkeypatch, tmp_path):
     assert r["ok"] and db.get_lead("cli1")["honorarios"]["fixo"] == 6000
     assert db.get_lead("cli1")["proposta"]["inicial"]["valor_fmt"] == "R$ 6.000,00"
     assert not asyncio.run(comandos._preparar(ARGS | {"telefone": "123"}))["ok"]
-    assert "próprio advogado" in asyncio.run(comandos._preparar(ARGS | {"telefone": "12 90000-0000"}))["erro"]
+    assert "número do advogado" in asyncio.run(comandos._preparar(ARGS | {"telefone": "12 90000-0000"}))["erro"]
     monkeypatch.setattr(zapsign, "configurado", lambda: False)
     assert "ZapSign" in asyncio.run(comandos._preparar(ARGS))["erro"]
 
@@ -461,3 +461,32 @@ def test_cliente_fora_da_base_recebe_pelo_numero(monkeypatch, tmp_path):
     monkeypatch.setattr(digisac, "enviar_texto_numero", nunca)
     r = asyncio.run(comandos._preparar(base | {"telefone": "+41 70 000 00 02"}))
     assert not r["ok"] and "+41700000002 não tem WhatsApp" in r["erro"] and "código do país" in r["erro"]
+
+
+def test_equipe_autorizada_da_ordens_como_o_advogado(monkeypatch, tmp_path):
+    _cfg(monkeypatch, tmp_path)
+    log = _mocks(monkeypatch)
+    from app import main
+    monkeypatch.setenv("EQUIPE_WHATSAPP", "(12) 97777-1111"); config.settings.cache_clear()
+    db.kv_set("contato_advogado", "adv1")
+    # ao subir o servidor, a Dani se apresenta uma vez ao número novo e guarda o contato
+    assert asyncio.run(main._apresentar_equipe()) == 1
+    assert asyncio.run(main._apresentar_equipe()) == 0  # não repete
+    numero, texto = log["numero"][0]
+    assert numero == "(12) 97777-1111" and "liberou este número" in texto
+    assert comandos.eh_comandante("cli1") and comandos.eh_comandante("adv1") and not comandos.eh_comandante("x")
+    assert db.get_conversa("cli1")["status"] == "ignorado"
+    # o que ela pede volta para o WhatsApp dela; a conversa dela é separada da do advogado
+    tok = comandos._quem.set("cli1")
+    try:
+        assert comandos._destino() == "(12) 97777-1111" and comandos._chave_sessao() == "admin_sessao:cli1"
+        assert "da equipe do escritório" in comandos._quem_fala()
+    finally:
+        comandos._quem.reset(tok)
+    assert comandos._destino() == "5512900000000" and comandos._chave_sessao() == "admin_sessao"
+    # número da equipe nunca vira cliente de contrato
+    r = asyncio.run(comandos._preparar(ARGS | {"telefone": "12977771111"}))
+    assert not r["ok"] and "equipe" in r["erro"]
+    # tirou o número do Railway: deixa de mandar
+    monkeypatch.setenv("EQUIPE_WHATSAPP", ""); config.settings.cache_clear()
+    assert not comandos.eh_comandante("cli1") and comandos.eh_comandante("adv1")
