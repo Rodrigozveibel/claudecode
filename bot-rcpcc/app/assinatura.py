@@ -27,8 +27,14 @@ VALIDADE = 7 * 24 * 3600          # link de aprovação vale 7 dias
 ACOMPANHAR = 30 * 24 * 3600       # confere a assinatura por até 30 dias
 CAMPOS = [("nome_completo", "Nome completo"), ("cpf", "CPF"), ("rg", "RG"), ("nacionalidade", "Nacionalidade"),
           ("estado_civil", "Estado civil"), ("profissao", "Profissão"), ("endereco_com_cep", "Endereço com CEP"),
-          ("email", "E-mail"), ("banco", "Banco ou financeira (parte contrária)"),
+          ("email", "E-mail"), ("banco", "Parte contrária (banco, empresa ou pessoa)"),
           ("valor_divida", "Dívida atual (R$)")]
+# serviço personalizado (qualquer ação fora das bancárias): o que vai escrito no contrato e na procuração
+CAMPOS_SERVICO = [("acao", "Ação ou serviço (como vai no contrato)"),
+                  ("resumo", "Resumo para o cliente (opcional)"),
+                  ("detalhes", "O que identifica o caso (opcional: imóvel, lote, contrato nº...)"),
+                  ("base_exito", "Êxito sobre (opcional; em branco: proveito econômico)")]
+OPCIONAIS_OUTRO = ("banco", "valor_divida")
 # representante do contratante (curador, procurador, pai/mãe, tutor): é quem assina
 CAMPOS_REP = [("nome_completo", "Nome completo"), ("cpf", "CPF"), ("rg", "RG"), ("nacionalidade", "Nacionalidade"),
               ("estado_civil", "Estado civil"), ("profissao", "Profissão"), ("endereco_com_cep", "Endereço com CEP"),
@@ -107,10 +113,14 @@ def valores_iniciais(cid: str) -> dict:
              rep_tipo=rep.get("tipo") or "", rep_documento=rep.get("documento") or "")
     if rep:
         v["rep_nacionalidade"] = rep.get("nacionalidade") or "brasileiro(a)"
+    sv = documentos.servico_de(lead)
+    v.update({f"servico_{k}": sv.get(k) or "" for k, _ in CAMPOS_SERVICO},
+             servico_judicial="nao" if sv.get("judicial") is False else "sim")
     v.update(nacionalidade=c.get("nacionalidade") or "brasileiro(a)", banco=lead.get("banco") or c.get("banco") or "",
              valor_divida=(f"{divida:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") if divida else ""),
              forma_pagamento=c.get("forma_pagamento") or "parcelado",
-             tipo_servico=documentos.tipo_servico(lead), numero_processo=lead.get("numero_processo") or "",
+             tipo_servico=documentos.tipo_servico(c) if c.get("tipo_servico") else documentos.tipo_servico(lead),
+             numero_processo=lead.get("numero_processo") or "",
              parcelas=str(c.get("parcelas") or honorarios.plano(divida, lead.get("honorarios"))["parcelas"]),
              vencimento=_vencimento_inicial(lead))
     return v
@@ -130,8 +140,8 @@ def _vencimento_inicial(lead: dict) -> str:
 def ler_formulario(corpo: bytes) -> dict:
     q = parse_qs(corpo.decode("utf-8", "replace"), keep_blank_values=True)
     extras = [("forma_pagamento", ""), ("parcelas", ""), ("vencimento", ""), ("tipo_servico", ""),
-              ("numero_processo", ""), ("rep_tipo", ""), ("rep_documento", "")]
-    extras += [(f"rep_{k}", "") for k, _ in CAMPOS_REP]
+              ("numero_processo", ""), ("rep_tipo", ""), ("rep_documento", ""), ("servico_judicial", "")]
+    extras += [(f"rep_{k}", "") for k, _ in CAMPOS_REP] + [(f"servico_{k}", "") for k, _ in CAMPOS_SERVICO]
     f = {k: (q.get(k) or [""])[0].strip() for k, _ in CAMPOS + extras}
     f["tipo_servico"] = f["tipo_servico"] or "revisional"
     return f
@@ -143,7 +153,8 @@ def validar(f: dict, hon: dict | None = None) -> list[str]:
     p = honorarios.plano(None, hon)
     max_parc = p["parcelas"]
     com_rep = bool(f.get("rep_tipo"))
-    opcionais = documentos.OPCIONAIS_REPRESENTADO if com_rep else ()
+    opcionais = (documentos.OPCIONAIS_REPRESENTADO if com_rep else ()) + \
+        (OPCIONAIS_OUTRO if f.get("tipo_servico") == documentos.OUTRO else ())
     erros = [f"Preencha: {rotulo}" for k, rotulo in CAMPOS if not f.get(k) and k not in opcionais]
     if f.get("cpf") and not honorarios.cpf_valido(f["cpf"]):
         erros.append("CPF inválido")
@@ -155,11 +166,20 @@ def validar(f: dict, hon: dict | None = None) -> list[str]:
             erros.append("CPF do representante inválido")
     if f.get("valor_divida") and not _brl_para_float(f["valor_divida"]):
         erros.append("Dívida atual: use um valor como 45.000,00")
-    if f.get("tipo_servico") not in documentos.SERVICOS:
+    if f.get("tipo_servico") not in documentos.TIPOS:
         erros.append("Escolha o tipo de serviço")
-    if f.get("forma_pagamento") not in ("avista", "parcelado"):
+    elif f["tipo_servico"] == documentos.OUTRO and not f.get("servico_acao"):
+        erros.append("Preencha: ação ou serviço (como vai no contrato)")
+    if f.get("forma_pagamento") not in ("avista", "parcelado", "cartao"):
         erros.append("Escolha a forma de pagamento")
-    if f.get("forma_pagamento") == "parcelado" and not p["entrada_pct"]:
+    if f.get("forma_pagamento") == "cartao":
+        try:
+            n = int(f.get("parcelas") or 0)
+        except ValueError:
+            n = 0
+        if not 1 <= n <= 12:
+            erros.append("Cartão: de 1 a 12 vezes")
+    elif f.get("forma_pagamento") == "parcelado" and not p["entrada_pct"]:
         try:
             n = int(f.get("parcelas") or 0)
         except ValueError:
@@ -263,22 +283,30 @@ async def _enviar(token: str, a: dict, cid: str, f: dict) -> dict:
     parcelas = None
     if f["forma_pagamento"] == "parcelado":  # com entrada, o nº de parcelas é o do plano
         parcelas = plano["parcelas"] if plano["entrada_pct"] else int(f["parcelas"])
+    elif f["forma_pagamento"] == "cartao":
+        parcelas = int(f.get("parcelas") or plano["parcelas"])
     c.update(forma_pagamento=f["forma_pagamento"], parcelas=parcelas, valor_divida=_brl_para_float(f["valor_divida"]))
     venc = date.fromisoformat(f["vencimento"]).strftime("%d/%m/%Y")
     tipo, processo = f["tipo_servico"], f.get("numero_processo") or None
     c.update(tipo_servico=tipo, numero_processo=processo)
+    if tipo == documentos.OUTRO:
+        c["servico"] = {**(c.get("servico") or {}),
+                        **{k: f.get(f"servico_{k}") or None for k, _ in CAMPOS_SERVICO},
+                        "judicial": f.get("servico_judicial") != "nao"}
+    else:
+        c.pop("servico", None)
     if f.get("rep_tipo"):
         c["representante"] = {"tipo": f["rep_tipo"], "documento": f.get("rep_documento") or None,
                               **{k: f.get(f"rep_{k}") or None for k, _ in CAMPOS_REP}}
     else:
         c.pop("representante", None)
-    lead.update(contratante=c, banco=f["banco"], tipo_servico=tipo, numero_processo=processo,
+    lead.update(contratante=c, banco=f["banco"] or None, tipo_servico=tipo, numero_processo=processo,
                 proposta=honorarios.calcular(c["valor_divida"] or 0, lead.get("honorarios")))
     db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
 
-    contrato = documentos.contrato(c, f["banco"], c["valor_divida"], vencimento=venc, final=True, tipo=tipo,
+    contrato = documentos.contrato(c, f["banco"] or None, c["valor_divida"], vencimento=venc, final=True, tipo=tipo,
                                    processo=processo, hon=lead.get("honorarios"))
-    procuracao = documentos.procuracao(c, f["banco"], final=True, tipo=tipo, processo=processo)  # sempre
+    procuracao = documentos.procuracao(c, f["banco"] or None, final=True, tipo=tipo, processo=processo)  # sempre
     if documentos.pendentes(contrato) or (procuracao and documentos.pendentes(procuracao)):
         a["status"] = "pendente"
         _salvar(token, a)
@@ -358,6 +386,14 @@ def recusar(token: str) -> bool:
 # ------------------------------------------------------------------ acompanhamento
 def lista_documentos(lead: dict) -> list[str]:
     """O que pedir ao cliente DEPOIS da assinatura (antes dela, a Dani não pede documento nenhum)."""
+    if documentos.tipo_servico(lead) == documentos.OUTRO:
+        judicial = documentos.tem_processo(documentos.OUTRO, documentos.servico_de(lead))
+        return ["Foto do RG ou da CNH",
+                "Comprovante de residência (conta de luz, água ou telefone)",
+                *(["Comprovante de renda (holerite, extrato do benefício ou outro)"] if judicial else []),
+                "O contrato ou os documentos do caso (por exemplo, o contrato assinado com a outra parte)",
+                "Comprovantes de pagamento (boletos pagos, recibos, extratos), se houver",
+                "Conversas, e-mails ou notificações trocados com a outra parte, se houver"]
     itens = ["Foto do RG ou da CNH",
              "Comprovante de residência (conta de luz, água ou telefone)",
              "Comprovante de renda (holerite, extrato do benefício ou outro)",
@@ -482,7 +518,18 @@ def pagina_aprovacao(token: str, f: dict | None = None, erros: list[str] | None 
                         f"{html.escape(v)}</option>" for k, v in TIPOS_REP.items())
     sel = (lambda v: " selected" if f.get("forma_pagamento") == v else "")
     tipos = "".join(f"<option value='{k}'{' selected' if f.get('tipo_servico') == k else ''}>"
-                    f"{html.escape(v[0].upper() + v[1:])}</option>" for k, v in documentos.SERVICOS.items())
+                    f"{html.escape(v[0].upper() + v[1:])}</option>" for k, v in documentos.TIPOS.items())
+    outro = f.get("tipo_servico") == documentos.OUTRO
+    campos_sv = "".join(f"<label for='servico_{k}'>{html.escape(r)}</label>"
+                        f"<input id='servico_{k}' name='servico_{k}' value='{e('servico_' + k)}'>"
+                        for k, r in CAMPOS_SERVICO)
+    jud = (lambda v: " selected" if (f.get("servico_judicial") or "sim") == v else "")
+    bloco_outro = (f"<div id='outro' style='display:{'block' if outro else 'none'}'>{campos_sv}"
+                   f"<label for='servico_judicial'>Tem processo?</label><select id='servico_judicial' "
+                   f"name='servico_judicial'><option value='sim'{jud('sim')}>Sim, ação na Justiça</option>"
+                   f"<option value='nao'{jud('nao')}>Não, só extrajudicial</option></select>"
+                   "<p class='dica'>O contrato e a procuração saem com este texto. Dívida atual e parte contrária "
+                   "ficam opcionais.</p></div>")
     erro = "".join(f"<div class='erro'>{html.escape(x)}</div>" for x in erros or [])
     sem_zap = "" if zapsign.configurado() else \
         "<div class='erro'>ZapSign ainda não configurado (ZAPSIGN_API_TOKEN no Railway).</div>"
@@ -496,9 +543,10 @@ def pagina_aprovacao(token: str, f: dict | None = None, erros: list[str] | None 
 vão para o ZapSign, a Dani manda o link de assinatura ao cliente e você recebe no WhatsApp o seu
 link para assinar pelo escritório.</p>{sem_zap}{erro}
 <form method='post' action='/aprovar/{html.escape(token)}'>
-<div class='card'><label for='tipo_servico'>Tipo de serviço</label><select id='tipo_servico' name='tipo_servico'>
+<div class='card'><label for='tipo_servico'>Tipo de serviço</label><select id='tipo_servico' name='tipo_servico'
+onchange="document.getElementById('outro').style.display=this.value=='{documentos.OUTRO}'?'block':'none'">
 {tipos}</select><p class='dica'>A procuração vai sempre: para o processo ou, na extrajudicial, para negociar com
-o banco.</p>
+a outra parte.</p>{bloco_outro}
 <label for='numero_processo'>Nº do processo (só defesa em execução)</label>
 <input id='numero_processo' name='numero_processo' value='{e('numero_processo')}'></div>
 <div class='card'>{campos}</div>
@@ -515,7 +563,8 @@ placeholder='ex.: termo de curatela, processo nº ...'></div>
  '(padrão pela faixa da dívida; se mudar a dívida acima, o valor acompanha a faixa)'}.</p>
 <div class='linha'><div><label for='forma_pagamento'>Honorário inicial</label>
 <select id='forma_pagamento' name='forma_pagamento'><option value='parcelado'{sel('parcelado')}>Parcelado</option>
-<option value='avista'{sel('avista')}>À vista</option></select></div>
+<option value='avista'{sel('avista')}>À vista</option>
+<option value='cartao'{sel('cartao')}>PIX à vista ou parcelado no cartão</option></select></div>
 {parcelas_campo}</div>
 <label for='vencimento'>Vencimento {'da entrada (ou à vista)' if p['entrada_pct'] else 'da 1ª parcela'}</label>
 <input id='vencimento' name='vencimento' type='date' value='{e('vencimento')}'></div>

@@ -145,8 +145,10 @@ TOOLS = [
                 "email": _nullable("string", ""),
                 "telefone": _nullable("string", ""),
                 "valor_divida": _nullable("number", ""),
-                "forma_pagamento": {"type": "string", "enum": ["avista", "parcelado"],
-                                    "description": "parcelado = entrada + parcelas, como em calcular_honorarios"},
+                "forma_pagamento": {"type": "string", "enum": ["avista", "parcelado", "cartao"],
+                                    "description": "parcelado = entrada + parcelas, como em calcular_honorarios; "
+                                                   "cartao = PIX à vista ou parcelado no cartão, SÓ quando o "
+                                                   "advogado combinou assim"},
                 "parcelas": _nullable("integer", "Nº de parcelas depois da entrada, se parcelado (o de "
                                                  "calcular_honorarios)"),
                 "documentos_recebidos": {"type": "boolean", "description": "Já mandou os documentos do checklist"},
@@ -559,7 +561,15 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                                                 if v not in (None, "") and k != "representante"}}
             if rep_args.get("tipo") in documentos.REPRESENTANTES:
                 lead["contratante"]["representante"] = {**(antigo.get("representante") or {}), **rep_args}
-            lead["tipo_servico"] = args.get("tipo_servico") or lead.get("tipo_servico") or "revisional"
+            if por_fora and lead.get("tipo_servico") == documentos.OUTRO:
+                # serviço que o advogado descreveu (distrato, indenização...): o tipo e a forma de pagamento que
+                # ele combinou valem; a Dani só coleta os dados
+                lead["contratante"]["tipo_servico"] = documentos.OUTRO
+                if antigo.get("forma_pagamento") == "cartao":
+                    lead["contratante"].update(forma_pagamento="cartao", parcelas=antigo.get("parcelas"))
+            else:
+                lead["tipo_servico"] = args.get("tipo_servico") or lead.get("tipo_servico") or "revisional"
+                lead["contratante"]["tipo_servico"] = lead["tipo_servico"]
             if args.get("numero_processo"):
                 lead["numero_processo"] = args["numero_processo"]
             if args.get("banco"):
@@ -568,6 +578,7 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
             rep = documentos.representante(lead["contratante"])
             faltam = [k for k in args if lead["contratante"].get(k) in (None, "")
                       and k not in ("nacionalidade", "parcelas", "numero_processo", "representante")
+                      and not (lead["tipo_servico"] == documentos.OUTRO and k == "valor_divida")
                       and not (rep and k in documentos.OPCIONAIS_REPRESENTADO)]
             if rep:
                 faltam += [f"{k} do representante" for k in ("nome_completo", "cpf", "rg", "estado_civil",
@@ -577,22 +588,27 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
             preparando = "o contrato e a procuração estão sendo preparados"
             ctx.status_novo = "fechado"
             plano = honorarios.plano(divida_lead, lead.get("honorarios"))
-            if args["forma_pagamento"] == "parcelado" and plano["entrada_pct"]:
+            forma = lead["contratante"].get("forma_pagamento") or args["forma_pagamento"]
+            if forma == "parcelado" and plano["entrada_pct"]:
                 lead["contratante"]["parcelas"] = plano["parcelas"]  # com entrada, o nº de parcelas é o do plano
                 db.salvar_lead(ctx.contact_id, lead, lead.get("_score"), "fechado")
             lead["proposta"] = prop = honorarios.calcular(divida_lead, lead.get("honorarios"))
             db.salvar_lead(ctx.contact_id, lead, lead.get("_score"), "fechado")
-            pag = ("à vista" if args["forma_pagamento"] == "avista" else
+            pag = ("à vista" if forma == "avista" else
+                   f"PIX à vista ou até {lead['contratante'].get('parcelas') or plano['parcelas']}x no cartão"
+                   if forma == "cartao" else
                    f"entrada + {plano['parcelas']}x" if plano["entrada_pct"] else f"{args.get('parcelas') or ''}x")
             await _avisar_advogado(ctx, f"CONTRATO FECHADO - emitir {papeis} e cobrança",
                                    f"{args['nome_completo']} | CPF {args['cpf']}\n"
                                    + (f"Assina por ele: {documentos.REPRESENTANTES[rep['tipo']][1]} "
                                       f"{rep.get('nome_completo') or '(nome a confirmar)'}\n" if rep else "")
-                                   + f"Serviço: {documentos.SERVICOS[lead['tipo_servico']]}"
+                                   + f"Serviço: {documentos.descricao_servico(lead)}"
                                    + (f" (processo {args['numero_processo']})" if args.get("numero_processo") else "")
                                    + "\n"
                                    f"Inicial: {(prop.get('inicial') or {}).get('valor_fmt') or 'a definir'} ({pag})\n"
-                                   f"Êxito: {(prop.get('exito') or {}).get('pct_sobre_economia')}% da economia\n"
+                                   f"Êxito: {(prop.get('exito') or {}).get('pct_sobre_economia')}% "
+                                   + ("do proveito econômico" if lead["tipo_servico"] == documentos.OUTRO
+                                      else "da economia") + "\n"
                                    f"Documentos recebidos: {'sim' if args['documentos_recebidos'] else 'NÃO'}\n"
                                    f"Faltando: {', '.join(faltam) or 'nada'}")
             docs = await _enviar_documentos(ctx, fechamento=True)

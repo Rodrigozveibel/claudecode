@@ -80,6 +80,11 @@ Do número configurado em `ADVOGADO_WHATSAPP`, escreva para o WhatsApp do escrit
 - Não precisa do telefone: a Dani acha o cliente no Digisac pelo nome (nome que ele deu à Dani ou nome do contato),
   lê a conversa dele (inclusive fotos de RG/CNH) e escreve na mesma conversa, mesmo que o chamado esteja com você.
   Se houver dois parecidos, ela pergunta qual. Teste da busca: `/buscar-cliente?secret=...&nome=Fulano`.
+- Qualquer outra ação (distrato imobiliário, indenização, usucapião...): descreva com as suas palavras, por exemplo
+  "Dani, contrato do Rui, distrato do lote contra a Loteadora X, 2.400 em até 3x no cartão e 15% de êxito". O contrato
+  e a procuração saem com a ação que você disse (êxito sobre o proveito econômico, PIX à vista ou cartão); a Dani só
+  pergunta se não entender a ação ou se faltar o honorário. Na página de aprovação: tipo "Outro serviço".
+  Amostra: `/amostra?secret=...&doc=contrato&tipo=personalizado`.
 - Corrigir sem escrever ao cliente: "Dani, no contrato do João, 1.970 em até 10x e 20% de êxito".
 - Data da 1ª parcela: "a primeira vence amanhã" (ou DD/MM): já sai na minuta e na página de aprovação.
 - Refazer: "Dani, refaz o contrato do João" gera minutas novas no modelo atual e um link de aprovação novo (o anterior

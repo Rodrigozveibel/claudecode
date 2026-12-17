@@ -346,7 +346,8 @@ def documentos_rep() -> dict:
 @app.get("/amostra")
 async def amostra(secret: str = "", doc: str = "proposta", tipo: str = "revisional", rep: str = ""):
     """PDF de exemplo, com dados fictícios, para conferir o visual (proposta, contrato, procuracao, laudo ou
-    analise). tipo: revisional | defesa_execucao | extrajudicial. rep: curador | procurador | pai_mae | tutor."""
+    analise). tipo: revisional | defesa_execucao | extrajudicial | personalizado (um distrato de exemplo).
+    rep: curador | procurador | pai_mae | tutor."""
     if not secret or secret != settings().webhook_secret:
         raise HTTPException(403)
     from . import documentos
@@ -366,12 +367,20 @@ async def amostra(secret: str = "", doc: str = "proposta", tipo: str = "revision
             "mes_referencia_bacen": "03/2024", "contratante": c, "tipo_servico": tipo, "valor_financiado": 31990,
             "parcela": 1027, "n_parcelas": 48, "parcelas_pagas": 20, "numero_contrato": "123456789"}
     processo = "1000123-45.2026.8.26.0625" if tipo == "defesa_execucao" else None
+    hon = None
+    if tipo == documentos.OUTRO:  # exemplo fictício de serviço descrito pelo advogado
+        c.update(forma_pagamento="cartao", parcelas=3, servico={
+            "acao": "ação de rescisão contratual (distrato) c/c restituição de valores pagos",
+            "resumo": "desfazer a compra do lote e buscar a devolução do que você pagou",
+            "detalhes": "lote 10 da quadra 5 do Loteamento Exemplo", "judicial": True})
+        lead["banco"] = "Loteadora Exemplo Ltda."
+        hon = {"fixo": 2400, "entrada_pct": 0, "parcelas": 3, "exito_pct": 15}
     analise = {"documentos_analisados": ["contrato de financiamento"], "legivel": True,
                "achados": [{"item": "Seguro prestamista", "valor": 1234.5, "onde": "cláusula 7"},
                            {"item": "Tarifa de cadastro", "valor": 800, "onde": "quadro resumo"}]}
     blocos = {"proposta": lambda: documentos.proposta(lead, 25000),
               "contrato": lambda: documentos.contrato(c, lead["banco"], 25000, "15/01/2027", final=True, tipo=tipo,
-                                                      processo=processo),
+                                                      processo=processo, hon=hon),
               "procuracao": lambda: documentos.procuracao(c, lead["banco"], final=True, tipo=tipo, processo=processo),
               "laudo": lambda: documentos.pre_laudo(lead, documentos.calcular_laudo(lead, 1.46, "11/2020"), tipo),
               "analise": lambda: documentos.analise_para_lead(lead, analise)}

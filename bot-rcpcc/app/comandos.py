@@ -173,6 +173,7 @@ async def _buscar(a: dict) -> dict:
             "atendido_pela_dani": (leads.get(cid) or {}).get("status"),
             "nome_informado": d.get("nome"), "banco": d.get("banco"),
             "divida": d.get("valor_divida_atual"), "tipo_servico": d.get("tipo_servico"),
+            "servico": documentos.descricao_servico(d) if d.get("tipo_servico") == documentos.OUTRO else None,
             "resumo_do_caso": (str(d.get("observacoes") or "")[:600] or None),
             "dados_ja_conhecidos": {r: c[k] for k, r in CAMPOS_CONTRATANTE.items() if c.get(k)} or None}})
     candidatos.sort(key=lambda x: (x["pontos"], x["ultima"]), reverse=True)
@@ -263,10 +264,28 @@ TOOLS = [{
         "telefone": _n("string", "WhatsApp do cliente com DDD (só se não houver contact_id). Fora do Brasil: "
                                  "com + e o código do país, como o advogado mandou (ex.: +41 70 000 00 01)"),
         "nome": {"type": "string", "description": "Nome do cliente (completo, se souber)"},
-        "tipo_servico": _n("string", "revisional: processar o banco; defesa_execucao: o banco já executa o cliente; "
-                           "extrajudicial: só negociação, sem processo. Se o advogado não disser: revisional.",
-                           enum=["revisional", "defesa_execucao", "extrajudicial", None]),
-        "banco": _n("string", "Banco ou financeira (parte contrária)"),
+        "tipo_servico": _n("string", "Dívida com banco: revisional (processar o banco), defesa_execucao (o banco já "
+                           "executa o cliente) ou extrajudicial (só negociação). QUALQUER outra ação ou serviço "
+                           "(distrato imobiliário, rescisão de contrato, indenização, usucapião, inventário, "
+                           "trabalhista, consumidor...): personalizado, descrito em acao. Se o advogado não disser e "
+                           "for dívida com banco: revisional.",
+                           enum=["revisional", "defesa_execucao", "extrajudicial", "personalizado", None]),
+        "acao": _n("string", "Só no personalizado: a ação ou o serviço como vai no contrato, com as palavras do "
+                             "advogado em forma técnica (ex.: 'ação de rescisão contratual (distrato) c/c restituição "
+                             "de valores pagos', 'ação de indenização por danos morais'). Não invente pedido que ele "
+                             "não disse."),
+        "resumo_servico": _n("string", "Só no personalizado: o que o escritório vai fazer, em linguagem simples para o "
+                                       "cliente, começando pelo verbo (ex.: 'desfazer a compra do lote e buscar a "
+                                       "devolução do que você pagou')"),
+        "judicial": _n("boolean", "Só no personalizado: true se é ação na Justiça (padrão), false se é só "
+                                  "extrajudicial (notificação, negociação, acordo)"),
+        "base_exito": _n("string", "Só no personalizado e só se o advogado disser sobre o que incide o êxito, "
+                                   "completando '15% sobre ...' (ex.: 'os valores que o CONTRATANTE receber de "
+                                   "volta'). Sem isso, o contrato usa o proveito econômico (o que o cliente receber, "
+                                   "recuperar ou deixar de pagar)."),
+        "detalhes_servico": _n("string", "Só no personalizado: o que identifica o caso, se o advogado disser (ex.: "
+                                         "'lote 10 da quadra 5 do loteamento X', 'contrato nº ...')"),
+        "banco": _n("string", "Parte contrária: banco, financeira, loteadora, construtora, empresa ou pessoa"),
         "valor_divida": _n("number", "Dívida atual em reais"),
         "numero_processo": _n("string", "Nº do processo (defesa em execução)"),
         "honorario_inicial": _n("number", "Honorário inicial combinado, em reais (só se ele disser)"),
@@ -274,8 +293,10 @@ TOOLS = [{
                                      "(ex.: 'em até 10x' sem falar de entrada)"),
         "honorario_parcelas": _n("integer", "Nº de parcelas (depois da entrada, se houver), se ele disser"),
         "exito_pct": _n("integer", "% de êxito sobre a economia, se ele disser"),
-        "forma_pagamento": _n("string", "Como o cliente vai pagar o honorário inicial (à vista ou parcelado com "
-                              "entrada), se o advogado disse", enum=["avista", "parcelado", None]),
+        "forma_pagamento": _n("string", "Como o cliente vai pagar o honorário inicial, se o advogado disse: avista; "
+                              "parcelado (entrada + parcelas, ou parcelas iguais); cartao (à vista no PIX ou "
+                              "parcelado no cartão de crédito, sem entrada: 'até 3x no cartão' = cartao com "
+                              "honorario_parcelas 3)", enum=["avista", "parcelado", "cartao", None]),
         "cpf": _n("string", ""), "rg": _n("string", ""), "estado_civil": _n("string", ""),
         "profissao": _n("string", ""), "endereco_com_cep": _n("string", ""), "email": _n("string", ""),
         "nacionalidade": _n("string", ""),
@@ -383,13 +404,22 @@ passa a existir. Número de fora do Brasil vai com + e o código do país, exata
 - Se o advogado (ou a equipe) escrever ao cliente depois da ordem, a Dani sai da conversa. Para ela voltar a pegar \
 os dados SEM escrever de novo ao cliente ("Dani, volta a cuidar do Fulano", "pode pegar os dados dele"), chame \
 preparar_contrato com o contact_id e so_corrigir=true.
-- Tipo de serviço: revisional (processar o banco), defesa_execucao (o banco já cobra na Justiça), extrajudicial \
-(só negociação). Se ele não disser, use revisional e avise na resposta.
+- Tipo de serviço: dívida com banco é revisional (processar o banco), defesa_execucao (o banco já cobra na \
+Justiça) ou extrajudicial (só negociação); sem ele dizer, revisional, e avise. QUALQUER outra ação ou serviço \
+(distrato imobiliário, rescisão de contrato, restituição, indenização, usucapião, inventário, despejo, trabalhista, \
+consumidor, ou o que for): tipo_servico personalizado, com acao (o nome da ação nas palavras dele, em forma \
+técnica), resumo_servico (em linguagem simples, para o cliente), judicial (false só se ele disser que é \
+extrajudicial), a parte contrária em banco e, se ele disser, base_exito e detalhes_servico. O contrato e a \
+procuração saem escritos com o que ele disse. NUNCA diga que não tem o tipo de contrato e NUNCA troque o serviço que \
+ele disse por revisional. Só pergunte se não der para entender qual é a ação.
 - Honorários: se ele disser valores, passe. Sem valores, vale o padrão pela faixa da dívida \
 ({_padrao_txt()}; parcelado com {s.honorarios_entrada_pct:g}% de entrada + {s.honorarios_parcelas} parcelas; \
 êxito de {s.honorarios_exito_pct:g}%). Dívida acima de {honorarios._brl(s.limite_fechamento_whatsapp)} sem honorário \
 informado: pergunte o inicial (e, se quiser, entrada, parcelas e % de êxito) antes de chamar a ferramenta.
 - "Em até 10x" (sem falar de entrada) = parcelas iguais: entrada_pct 0.
+- "Até 3x no cartão" (ou "no cartão de crédito"): forma_pagamento cartao e honorario_parcelas 3 (o contrato diz: à \
+vista no PIX ou em até 3x no cartão). No personalizado não há tabela por faixa: sem o honorário inicial dito por ele, \
+pergunte o inicial e o % de êxito antes de chamar a ferramenta.
 - Titular da dívida que não assina por si (interditado: curador; menor: pai_mae; tutelado: tutor; ou procurador): \
 o contrato e a procuração saem no nome do TITULAR (nome, cpf... da ferramenta) "representado(a) por" quem assina \
 (campo representante, com tipo e os dados que souber). A Dani conversa com quem assina e pede os dados dos dois.
@@ -399,13 +429,15 @@ o contrato e a procuração saem no nome do TITULAR (nome, cpf... da ferramenta)
 sistema). Na extrajudicial, as cláusulas de processo já saem fora. \
 (2) a procuração vai SEMPRE junto com o contrato, no mesmo envio do ZapSign (judicial: ad judicia et extra; \
 extrajudicial: para negociar com o banco). \
-(3) pagamento: o contrato já diz PIX na chave CNPJ do escritório (ou boleto/cartão, se o escritório emitir). A data \
+(3) pagamento: o contrato já diz PIX na chave CNPJ do escritório (ou boleto/cartão, se o escritório emitir); com \
+forma_pagamento cartao, diz PIX à vista ou parcelado no cartão. A data \
 da 1ª parcela (ou da entrada) vai em primeiro_vencimento ("amanhã" = a data de amanhã); as outras vencem no mesmo \
-dia dos meses seguintes. Não há campo para outros detalhes de pagamento. \
+dia dos meses seguintes. \
 (4) "exclui", "cancela" ou "refaz" o contrato: chame refazer_contrato (o link anterior deixa de valer). Para só \
 desistir, basta ele não aprovar ou tocar "Não aprovar" na página. \
 Depois de uma correção com so_corrigir em contrato cujas minutas já foram ao advogado, chame refazer_contrato para \
-ele receber as minutas certas.
+ele receber as minutas certas. Trocar o tipo de serviço de um contrato em andamento ("não é revisional, é distrato") \
+também é so_corrigir (com o tipo e a ação certos) seguido de refazer_contrato.
 - "Pode mandar", "aprovado", "manda pro Fulano assinar": aprovar_e_enviar. Se o ZapSign recusar por falta do \
 Plano de API, o contrato e a procuração (documentos separados) já foram ao WhatsApp dele para subir à mão; quando ele \
 mandar os links do cliente, use enviar_link_assinatura.
@@ -465,21 +497,26 @@ def _data(t: str | None) -> str | None:
     return d.isoformat() if d >= hoje else None
 
 
-def _honorarios(a: dict, divida) -> dict | None:
-    """Honorários que o advogado disse (None = padrão pela faixa da dívida)."""
+def _honorarios(a: dict, divida, anterior: dict | None = None) -> dict | None:
+    """Honorários que o advogado disse (None = padrão pela faixa da dívida). anterior: os já combinados para o
+    caso; numa correção parcial ("muda para 3x no cartão") o que ele não disse continua valendo."""
     s = settings()
+    v = anterior or {}
     if not any(a.get(k) is not None for k in ("honorario_inicial", "entrada_pct", "honorario_parcelas", "exito_pct")):
         return None
-    parcelas = int(a.get("honorario_parcelas") or s.honorarios_parcelas)
+    parcelas = int(a.get("honorario_parcelas") or v.get("parcelas") or s.honorarios_parcelas)
     if a.get("entrada_pct") is not None:
         entrada = int(a["entrada_pct"])
+    elif a.get("forma_pagamento") == "cartao":
+        entrada = 0  # no cartão não há entrada
     elif a.get("honorario_parcelas") and parcelas != s.honorarios_parcelas:
         entrada = 0  # "em até 10x", sem falar de entrada: parcelas iguais
     else:
-        entrada = int(s.honorarios_entrada_pct)
-    return {"fixo": float(a.get("honorario_inicial") or honorarios.inicial_padrao(divida)), "entrada_pct": entrada,
-            "parcelas": parcelas,
-            "exito_pct": int(a["exito_pct"]) if a.get("exito_pct") is not None else int(s.honorarios_exito_pct),
+        entrada = int(v["entrada_pct"] if v.get("entrada_pct") is not None else s.honorarios_entrada_pct)
+    exito = a.get("exito_pct") if a.get("exito_pct") is not None else v.get("exito_pct")
+    return {"fixo": float(a.get("honorario_inicial") or v.get("fixo") or honorarios.inicial_padrao(divida)),
+            "entrada_pct": entrada, "parcelas": parcelas,
+            "exito_pct": int(exito) if exito is not None else int(s.honorarios_exito_pct),
             "validado_em": time.time()}
 
 
@@ -506,23 +543,42 @@ async def _preparar(a: dict) -> dict:
         return {"ok": False, "erro": "ZapSign não configurado (falta ZAPSIGN_API_TOKEN no Railway)."}
     antes = db.get_lead(contato_id) if contato_id else {}
     divida = a.get("valor_divida") or antes.get("valor_divida_atual")
-    hon = _honorarios(a, divida) or antes.get("honorarios")  # sem valores novos, vale o que já foi combinado
-    if divida and honorarios.acima_do_limite(divida) and not a.get("honorario_inicial") and not hon:
+    # sem valores novos, vale o que já foi combinado
+    hon = _honorarios(a, divida, antes.get("honorarios")) or antes.get("honorarios")
+    # sem tipo dito agora, vale o que já estava (uma correção de honorários não volta o caso para revisional)
+    tipo = a.get("tipo_servico") or ("personalizado" if a.get("acao") else None) \
+        or (antes.get("tipo_servico") if antes.get("tipo_servico") in documentos.TIPOS else None) or "revisional"
+    servico = None
+    if tipo == documentos.OUTRO:
+        novo = {"acao": a.get("acao"), "resumo": a.get("resumo_servico"), "judicial": a.get("judicial"),
+                "base_exito": a.get("base_exito"), "detalhes": a.get("detalhes_servico")}
+        servico = {**documentos.servico_de(antes), **{k: v for k, v in novo.items() if v not in (None, "")}}
+        if not servico.get("acao"):
+            return {"ok": False, "erro": "Qual é a ação ou o serviço? Pergunte ao advogado como vai no contrato (ex.: "
+                                         "'ação de rescisão contratual (distrato) c/c restituição de valores') e "
+                                         "chame de novo com acao."}
+        if not hon:
+            return {"ok": False, "erro": "Serviço fora do bancário não tem tabela de honorários: pergunte ao advogado "
+                                         "o honorário inicial, como o cliente paga e o % de êxito."}
+    if tipo != documentos.OUTRO and divida and honorarios.acima_do_limite(divida) and not a.get("honorario_inicial") \
+            and not hon:
         return {"ok": False, "erro": f"Dívida de {_divida_txt(divida)}, acima do padrão: pergunte o honorário inicial, "
                                      "entrada e parcelas e o % de êxito."}
     venc = _data(a.get("primeiro_vencimento"))
     if a.get("primeiro_vencimento") and not venc:
         return {"ok": False, "erro": "Data da 1ª parcela inválida ou já passou: use DD/MM/AAAA, de hoje em diante."}
-    tipo = a.get("tipo_servico") or "revisional"
     c = {k: a[k] for k in (*CAMPOS_CONTRATANTE, "nacionalidade") if k != "nome_completo" and a.get(k)}
     c["nome_completo"] = a["nome"]
+    c["tipo_servico"] = tipo
+    if servico:
+        c["servico"] = servico
     if c.get("cpf") and not honorarios.cpf_valido(c["cpf"]):
         c.pop("cpf")
     if divida:
         c["valor_divida"] = divida
     if a.get("forma_pagamento"):
         c["forma_pagamento"] = a["forma_pagamento"]
-        c["parcelas"] = (honorarios.plano(divida, hon)["parcelas"] if a["forma_pagamento"] == "parcelado"
+        c["parcelas"] = (honorarios.plano(divida, hon)["parcelas"] if a["forma_pagamento"] in ("parcelado", "cartao")
                          else None)
     rep_novo = {k: v for k, v in (a.get("representante") or {}).items() if v not in (None, "")}
     if rep_novo.get("tipo") in documentos.REPRESENTANTES:
@@ -577,6 +633,8 @@ async def _preparar(a: dict) -> dict:
     lead = db.get_lead(cid)
     lead.update(nome=lead.get("nome") or a["nome"], tipo_servico=tipo, fechado_pelo_advogado=time.time(),
                 contratante={**(lead.get("contratante") or {}), **c}, _origem_informada="fechado pelo advogado")
+    if tipo != documentos.OUTRO:
+        lead["contratante"].pop("servico", None)
     for k_lead, k_arg in (("banco", "banco"), ("valor_divida_atual", "valor_divida"),
                           ("numero_processo", "numero_processo")):
         if a.get(k_arg):
@@ -596,7 +654,8 @@ async def _preparar(a: dict) -> dict:
         db.salvar_conversa(cid, fluxo="rcpcc", origem="fechado pelo advogado",
                            service_id=contato.get("serviceId") if mesma_conversa else s.digisac_service_id,
                            status=status, pausado_ate=0, ultimo_contato=time.time(), followups=0, followup_em=0)
-    resumo = {"cliente": a["nome"], "telefone": _fmt_tel(numero or ""), "tipo_servico": documentos.SERVICOS[tipo],
+    resumo = {"cliente": a["nome"], "telefone": _fmt_tel(numero or ""),
+              "tipo_servico": documentos.descricao_servico(lead, tipo),
               "honorarios": (lead["proposta"].get("inicial") or {}).get("texto"),
               "exito": f"{(lead['proposta'].get('exito') or {}).get('pct_sobre_economia')}%", "faltam": faltam}
     if so_corrigir and pedir_ao_cliente:
@@ -837,15 +896,21 @@ def nota_para_dani(lead: dict) -> str | None:
     hon = lead.get("proposta") or {}
     ini, ex = hon.get("inicial") or {}, hon.get("exito") or {}
     tipo = documentos.tipo_servico(lead)
-    pag = ("forma de pagamento já definida: " + ("parcelado (entrada + parcelas)" if c.get("forma_pagamento") ==
-           "parcelado" else "à vista")) if c.get("forma_pagamento") else \
-        f"pergunte se prefere pagar à vista ou parcelado ({ini.get('texto')})"
+    outro = tipo == documentos.OUTRO
+    formas = {"parcelado": "parcelado (entrada + parcelas)", "avista": "à vista",
+              "cartao": f"à vista no PIX ou em até {c.get('parcelas') or ''}x no cartão de crédito "
+                        "(forma_pagamento cartao)"}
+    pag = ("forma de pagamento já definida: " + formas.get(c.get("forma_pagamento"), "à vista")) \
+        if c.get("forma_pagamento") else f"pergunte se prefere pagar à vista ou parcelado ({ini.get('texto')})"
+    caso = (f"Serviço: {documentos.descricao_servico(lead)} (tipo_servico personalizado; NÃO troque por revisional)"
+            if outro else
+            f"Banco: {lead.get('banco') or 'pergunte'}; dívida: {_divida_txt(lead.get('valor_divida_atual'))}; tipo "
+            f"de serviço: {tipo}")
     return ("[sistema: este contato JÁ FECHOU com o advogado, que pediu para você preparar o contrato. Você já "
             f"enviou a ele: \"{n['abertura']}\". Dados já conhecidos: {json.dumps(conhecidos, ensure_ascii=False)}."
             f"{quem} "
-            f"Banco: {lead.get('banco') or 'pergunte'}; dívida: {_divida_txt(lead.get('valor_divida_atual'))}; tipo "
-            f"de serviço: {tipo}; honorário inicial {ini.get('texto')} e êxito de {ex.get('pct_sobre_economia')}% "
-            f"da economia; {pag}. NÃO faça triagem, qualificação, análise nem proposta. Só colete o que falta (leia "
+            f"{caso}; honorário inicial {ini.get('texto')} e êxito de {ex.get('pct_sobre_economia')}% "
+            f"{'do proveito econômico' if outro else 'da economia'}; {pag}. NÃO faça triagem, qualificação, análise nem proposta. Só colete o que falta (leia "
             "fotos de documentos se ele mandar) e chame registrar_fechamento com esse tipo_servico. Dúvida sobre o "
             "caso ou sobre os honorários: diga que o advogado responde e chame transferir_humano.]")
 

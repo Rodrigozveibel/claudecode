@@ -99,7 +99,7 @@ def test_dados_invalidos_voltam_com_erro_sem_enviar(monkeypatch, tmp_path):
     f = assinatura.ler_formulario(_form(cpf="123", vencimento="2000-01-01", banco=""))
     r = asyncio.run(assinatura.aprovar(token, f))
     assert "CPF inválido" in r["erros"] and any("vencimento" in e for e in r["erros"])
-    assert any("Banco" in e for e in r["erros"]) and log["docs"] == []
+    assert any("Parte contrária" in e for e in r["erros"]) and log["docs"] == []
     assert json.loads(db.kv_get(f"aprov:{token}"))["status"] == "pendente"
 
 

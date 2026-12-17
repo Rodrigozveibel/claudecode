@@ -593,17 +593,41 @@ def pendencias_escritorio() -> list[str]:
 SERVICOS = {"revisional": "ação revisional (o cliente processa o banco)",
             "defesa_execucao": "defesa em ação de execução movida pelo banco",
             "extrajudicial": "negociação extrajudicial, sem processo"}
+# qualquer outra ação ou serviço (distrato imobiliário, indenização, usucapião...): o advogado descreve e o contrato
+# e a procuração escrevem o que ele disse (contratante["servico"] = {acao, resumo, judicial, base_exito, detalhes})
+OUTRO = "personalizado"
+TIPOS = {**SERVICOS, OUTRO: "outro serviço (descrito pelo advogado)"}
+BANCARIOS_COM_PROCESSO = ("revisional", "defesa_execucao")
 
 
 def tipo_servico(lead_ou_c: dict | None) -> str:
     t = (lead_ou_c or {}).get("tipo_servico")
-    return t if t in SERVICOS else "revisional"
+    return t if t in TIPOS else "revisional"
 
 
-def tem_processo(tipo: str | None) -> bool:
-    """Laudo e gratuidade da justiça só quando há processo: revisional ou defesa em execução. A procuração vai
-    sempre (na negociação extrajudicial, com poderes para negociar com o banco)."""
-    return (tipo or "revisional") in ("revisional", "defesa_execucao")
+def servico_de(lead: dict | None) -> dict:
+    """Descrição do serviço personalizado (no contratante; o lead pode guardar uma cópia)."""
+    lead = lead or {}
+    return (lead.get("contratante") or {}).get("servico") or lead.get("servico") or {}
+
+
+def tem_processo(tipo: str | None, servico: dict | None = None) -> bool:
+    """Gratuidade da justiça e cláusulas de processo só quando há processo. Bancário: revisional ou defesa em
+    execução. Personalizado: o que o advogado disse (sem dizer, judicial). A procuração vai sempre."""
+    if tipo == OUTRO:
+        return (servico or {}).get("judicial") is not False
+    return (tipo or "revisional") in BANCARIOS_COM_PROCESSO
+
+
+def descricao_servico(lead_ou_c: dict | None, tipo: str | None = None) -> str:
+    """Texto curto do serviço para avisos e respostas ao advogado."""
+    tipo = tipo or tipo_servico(lead_ou_c)
+    if tipo != OUTRO:
+        return SERVICOS[tipo]
+    sv = (lead_ou_c or {}).get("servico") or servico_de(lead_ou_c)
+    acao = (sv.get("acao") or "serviço a descrever").strip()
+    parte = (lead_ou_c or {}).get("banco")
+    return acao[0].lower() + acao[1:] + (f" contra {parte}" if parte else "")
 
 
 def _ponto(texto: str) -> str:
@@ -639,8 +663,9 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
     tipo: revisional | defesa_execucao | extrajudicial
     (na extrajudicial sai tudo o que é de processo). hon: honorários validados pelo advogado para o caso."""
     s = settings()
-    tipo = tipo if tipo in SERVICOS else "revisional"
-    judicial = tem_processo(tipo)
+    tipo = tipo if tipo in TIPOS else "revisional"
+    sv = (c.get("servico") or {}) if tipo == OUTRO else {}
+    judicial = tem_processo(tipo, sv)
     p = honorarios.plano(valor_divida, hon)
     fixo, pct = p["fixo"], p["exito_pct"]
     parcelado = c.get("forma_pagamento") == "parcelado"
@@ -657,6 +682,16 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
                    + (f", a entrada em {vencimento}" if vencimento else ""))
         resumo_ini = f"{brl(fixo)} para começar ({brl(e)} de entrada + {n}x de {brl(par)})"
         quadro += [["Entrada", venc(1), brl(e)]] + [[_ordinal(i), venc(i + 1), brl(par)] for i in range(1, n + 1)]
+    elif c.get("forma_pagamento") == "cartao":  # à vista no PIX ou parcelado no cartão de crédito
+        n = max(1, int(c.get("parcelas") or p["parcelas"] or 1))
+        par = round(fixo / n, 2)
+        vezes = f"em até {n} ({_ate_mil(n)}) parcelas de {brl(par)} ({extenso_reais(par)})" if n > 1 else "à vista"
+        pagamento = (f"à vista, por PIX, com vencimento em {_v(vencimento)}, ou no cartão de crédito, {vezes}, pelo "
+                     "link de pagamento enviado pelo CONTRATADO")
+        comecar = f"{brl(fixo)}: à vista no PIX ou em até {n}x de {brl(par)} no cartão de crédito"
+        resumo_ini = f"{brl(fixo)} para começar (PIX à vista ou até {n}x no cartão)"
+        quadro = [["Forma de pagamento", "Vencimento / parcelas", "Total"], ["PIX, à vista", venc(1), brl(fixo)],
+                  ["Cartão de crédito (link)", f"até {n}x de {brl(par)}", brl(fixo)]]
     elif parcelado and (c.get("parcelas") or 0) > 1:  # sem entrada: parcelas iguais
         n = int(c["parcelas"])
         par = round(fixo / n, 2)
@@ -672,7 +707,9 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
         comecar = f"{brl(fixo)} à vista" + (f", em {vencimento}" if vencimento else "")
         resumo_ini = f"{brl(fixo)} para começar, à vista"
         quadro += [["Única", venc(1), brl(fixo)]]
-    quadro.append(["Total", "", brl(fixo)])
+    cartao = c.get("forma_pagamento") == "cartao"
+    if not cartao:
+        quadro.append(["Total", "", brl(fixo)])
     cidade = _v(s.escritorio_cidade)
     banco_txt, banco_up = _v(banco), _v(banco).upper()
     proc_txt = f", processo nº {processo}" if processo else ""
@@ -680,7 +717,32 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
     quem = _v(c.get("nome_completo")) + (f", representado(a) por {REPRESENTANTES[rep['tipo']][0]} "
                                          f"{_v(rep.get('nome_completo'))}" if rep else "")
 
-    if tipo == "defesa_execucao":
+    if tipo == OUTRO:
+        acao = " ".join((sv.get("acao") or "").split()) or PREENCHER
+        resumo_sv = " ".join((sv.get("resumo") or "").split()).rstrip(".")
+        contra, contra_up = (f" contra {banco_txt}", f", em face de **{banco_up}**") if banco else ("", "")
+        detalhes = " ".join((sv.get("detalhes") or "").split()).rstrip(".")
+        para_que = (resumo_sv[0].upper() + resumo_sv[1:]) if resumo_sv else acao[0].upper() + acao[1:] + contra
+        passos = ([("Assinatura", "do contrato e da procuração."),
+                   ("Preparação:", "análise dos documentos e do caso."),
+                   ("Ajuizamento", "da ação na Comarca competente."),
+                   ("Resposta da outra parte, audiências e sentença.", "Acordos são avaliados em conjunto com você."),
+                   ("Final:", f"apuramos o resultado e cobramos os {pct:g}% sobre ele.")] if judicial else
+                  [("Assinatura", "do contrato e da procuração."),
+                   ("Análise", "dos documentos e do caso."),
+                   ("Atuação", ("junto à outra parte" if not banco else f"junto a {banco_txt}")
+                    + ": contato, notificações e negociação."),
+                   ("Acordo.", "Toda proposta é avaliada em conjunto com você antes de ser aceita."),
+                   ("Final:", f"apuramos o resultado e cobramos os {pct:g}% sobre ele.")])
+        obj_resumo = ((f"o escritório vai {resumo_sv[0].lower() + resumo_sv[1:]}." if resumo_sv else
+                       f"o escritório vai cuidar do seguinte serviço: {acao.lower()}{contra}.")
+                      + (" O processo é acompanhado até o fim, em 1ª e 2ª instâncias." if judicial else ""))
+        objeto = [f"**1.1.** O CONTRATADO prestará ao CONTRATANTE serviços "
+                  f"{'advocatícios' if judicial else 'de assessoria jurídica'} para o seguinte objeto: "
+                  f"**{acao.upper()}**{contra_up}"
+                  + (f", referente a {detalhes}" if detalhes else "")
+                  + ", acompanhando o caso até o fim."]
+    elif tipo == "defesa_execucao":
         para_que = f"Defender você na ação de execução movida por {banco_txt}{proc_txt}, até o fim do processo"
         passos = [("Assinatura", "do contrato e da procuração."),
                   ("Análise", "do processo, do contrato e do cálculo do banco."),
@@ -763,11 +825,41 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
         profissionais = "contadores, avaliadores"
         resultado = "dependem da negociação com a instituição financeira"
         compartilha = "a instituição financeira credora e terceiros indispensáveis ao serviço"
+        if tipo == OUTRO:
+            por_meio = "por acordo com a parte contrária ou qualquer outra forma de solução"
+            nao_devolve = ("da atuação e não serão devolvidos se a parte contrária não aceitar acordo, nem em caso de "
+                           "desistência ou revogação do mandato")
+            resultado = "dependem da negociação com a parte contrária"
+            compartilha = "a parte contrária, órgãos públicos e terceiros indispensáveis ao serviço"
     razao = s.escritorio_razao_social.title().replace(" De ", " de ").replace(" Da ", " da ")
-    exito_resumo = (f"{pct:g}% da economia: o total que o banco cobra menos o que você vai pagar, calculado no final, "
-                    f"{no_final}")
-    sucumbencia = (" Os honorários que o juiz mandar o banco pagar ficam com o escritório e não saem do seu dinheiro."
-                   if judicial else "")
+    if tipo == OUTRO:
+        base = " ".join((sv.get("base_exito") or "").split()).rstrip(".")
+        sobre_resumo = (f"sobre {base}" if base else
+                        "do proveito econômico: tudo o que você receber, recuperar ou deixar de pagar")
+        exito_resumo = f"{pct:g}% {sobre_resumo}, calculado no final, {no_final}"
+        exito_clausula = (f"sobre {base}" if base else
+                          "sobre o proveito econômico obtido pelo CONTRATANTE, assim entendidos todos os valores que "
+                          "ele receber, recuperar ou deixar de pagar em razão dos serviços")
+        exito_b = (f"b) **Honorários de êxito de {pct:g}%** ({_ate_mil(int(pct))} por cento) {exito_clausula}, "
+                   f"apurado ao final, {apurada}, {por_meio}. Sem proveito econômico, não há honorário de êxito.")
+        resumo_hon = (f"{resumo_ini} e {pct:g}% "
+                      + (f"sobre {base}" if base else "do que você receber, recuperar ou deixar de pagar")
+                      + " no final. Sem resultado, não há êxito.")
+        outra_parte = "a parte contrária"
+    else:
+        exito_resumo = (f"{pct:g}% da economia: o total que o banco cobra menos o que você vai pagar, calculado no "
+                        f"final, {no_final}")
+        exito_b = (f"b) **Honorários de êxito de {pct:g}%** ({_ate_mil(int(pct))} por cento) sobre a economia "
+                   f"gerada ao CONTRATANTE, apurada ao final, {apurada}, assim entendida a diferença entre o "
+                   f"valor total da dívida cobrado pela instituição financeira, com todos os encargos, e o valor "
+                   f"final que o CONTRATANTE pagar para quitá-la, {por_meio}. Sem economia, não há honorário de "
+                   "êxito.")
+        resumo_hon = f"{resumo_ini} e {pct:g}% da economia que você tiver no final. Sem economia, não há êxito."
+        outra_parte = "o banco"
+    sucumbencia = (f" Os honorários que o juiz mandar {outra_parte} pagar ficam com o escritório e não saem do seu "
+                   "dinheiro." if judicial else "")
+    como_pagar = f"PIX na chave CNPJ {_v(s.escritorio_cnpj)} ({razao})" + \
+        (" ou cartão de crédito, pelo link que o escritório envia" if cartao else "")
 
     blocos = [
         Bloco("titulo", "CONTRATO DE PRESTAÇÃO DE SERVIÇOS ADVOCATÍCIOS E HONORÁRIOS"),
@@ -776,7 +868,7 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
             ["Quem presta o serviço", razao],
             ["Para quê", para_que],
             ["Quanto custa para começar", comecar],
-            ["Como pagar", f"PIX na chave CNPJ {_v(s.escritorio_cnpj)} ({razao})"],
+            ["Como pagar", como_pagar],
             ["Quanto custa no final", exito_resumo],
             list(sem_resultado),
             ["Despesas" + (" do processo" if judicial else ""), despesas],
@@ -794,16 +886,11 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
         Bloco("destaque", f"**Em resumo:** {obj_resumo}"),
         *[Bloco("texto", x) for x in objeto],
         Bloco("subtitulo", "Cláusula 2 — Honorários"),
-        Bloco("destaque", f"**Em resumo:** {resumo_ini} e {pct:g}% da economia que você tiver no final. Sem "
-                          f"economia, não há êxito.{sucumbencia}"),
+        Bloco("destaque", f"**Em resumo:** {resumo_hon}{sucumbencia}"),
         Bloco("texto", "**2.1.** Pelos serviços, o CONTRATANTE pagará ao CONTRATADO:"),
         Bloco("texto", f"a) **Honorários iniciais de {brl(fixo)}** ({extenso_reais(fixo)}), {pagamento};"),
-        Bloco("texto", f"b) **Honorários de êxito de {pct:g}%** ({_ate_mil(int(pct))} por cento) sobre a economia "
-                       f"gerada ao CONTRATANTE, apurada ao final, {apurada}, assim entendida a diferença entre o "
-                       f"valor total da dívida cobrado pela instituição financeira, com todos os encargos, e o valor "
-                       f"final que o CONTRATANTE pagar para quitá-la, {por_meio}. Sem economia, não há honorário de "
-                       "êxito."),
-        Bloco("tabela", "cabecalho,total", quadro),
+        Bloco("texto", exito_b),
+        Bloco("tabela", "cabecalho" if cartao else "cabecalho,total", quadro),
         Bloco("texto", f"**2.2.** Os honorários de êxito são devidos {devidos}."),
         *([Bloco("texto", "**2.3.** Os honorários de sucumbência fixados pelo juízo pertencem exclusivamente ao "
                           "CONTRATADO (art. 23 da Lei nº 8.906/94) e não se compensam com os honorários "
@@ -846,12 +933,15 @@ def contrato(c: dict, banco: str | None, valor_divida: float | None, vencimento:
                        "profissionais ficam a cargo exclusivo do CONTRATANTE."),
         Bloco("texto", "**4.5.** Agir com pontualidade nas obrigações deste contrato."),
         Bloco("subtitulo", "Cláusula 5 — Acordo e rescisão"),
-        Bloco("destaque", "**Em resumo:** não feche acordo com o banco sem o escritório. Se encerrar o contrato sem "
-                          "motivo, há multa."),
-        Bloco("texto", "**5.1.** O CONTRATANTE não fará acordo com a instituição financeira sem a ciência e a "
-                       "participação do CONTRATADO. O acordo feito sem ele obriga o CONTRATANTE a pagar os honorários "
-                       "de êxito sobre a economia obtida e, a título de cláusula penal, 30% (trinta por cento) sobre o "
-                       "valor total deste contrato."),
+        Bloco("destaque", f"**Em resumo:** não feche acordo com {outra_parte} sem o escritório. Se encerrar o "
+                          "contrato sem motivo, há multa."),
+        Bloco("texto", "**5.1.** O CONTRATANTE não fará acordo com "
+                       + ("a parte contrária" if tipo == OUTRO else "a instituição financeira")
+                       + " sem a ciência e a participação do CONTRATADO. O acordo feito sem ele obriga o CONTRATANTE "
+                       "a pagar os honorários de êxito sobre "
+                       + ("o proveito econômico obtido" if tipo == OUTRO else "a economia obtida")
+                       + " e, a título de cláusula penal, 30% (trinta por cento) sobre o valor total deste "
+                       "contrato."),
         Bloco("texto", "**5.2.** Se o CONTRATANTE rescindir este contrato ou revogar o mandato sem justo motivo, "
                        "pagará os honorários iniciais integrais, os honorários de êxito proporcionais ao trabalho "
                        "realizado, calculados sobre o proveito que vier a ser obtido, e multa de 30% (trinta por "
@@ -891,7 +981,7 @@ def procuracao(c: dict, banco: str | None, final: bool = False, tipo: str | None
                processo: str | None = None) -> list[Bloco]:
     """Vai em todos os casos: ad judicia (revisional, defesa em execução) ou para negociar (extrajudicial)."""
     s = settings()
-    tipo = tipo if tipo in SERVICOS else "revisional"
+    tipo = tipo if tipo in TIPOS else "revisional"
     cidade = _v(s.escritorio_cidade)
     outorgados, varios = _qualif_outorgados()
     banco_up = _v(banco).upper()
@@ -899,7 +989,19 @@ def procuracao(c: dict, banco: str | None, final: bool = False, tipo: str | None
         "o OUTORGADO seu procurador; onde este se apresentar, outorgando-lhe"
     if tipo == "extrajudicial":
         return _procuracao_extrajudicial(c, banco_up, lhe, outorgados, varios, cidade, final)
-    if tipo == "defesa_execucao":
+    nesta, esta = "nesta ação", "esta ação"
+    if tipo == OUTRO:
+        sv = c.get("servico") or {}
+        caso = (f"**{(' '.join((sv.get('acao') or '').split()) or PREENCHER).upper()}**"
+                + (f", em face de **{banco_up}**" if banco else "")
+                + (f", referente a {' '.join(sv['detalhes'].split()).rstrip('.')}" if sv.get("detalhes") else ""))
+        if not tem_processo(tipo, sv):
+            return _procuracao_outro_extrajudicial(c, banco_up if banco else "", caso, lhe, outorgados, varios, cidade)
+        acao = "no caso indicado ao final"
+        nesta, esta = "neste caso", "este caso"
+        extras = "transigir, desistir, discordar, ratificar, retificar, receber quantias e intimações, dar quitação"
+        fim = f"no seguinte caso: {caso}"
+    elif tipo == "defesa_execucao":
         acao = "junto à ação em que é executado(a)"
         extras = "transigir, desistir, reconvir, discordar, ratificar, retificar, receber quantias e intimações, " \
                  "dar quitação, opor embargos à execução, propor pedido contraposto"
@@ -910,10 +1012,10 @@ def procuracao(c: dict, banco: str | None, final: bool = False, tipo: str | None
         extras = "transigir, desistir, discordar, ratificar, retificar, receber quantias e intimações, dar quitação"
         fim = f"na **AÇÃO DE REVISÃO DE CONTRATO** a ser movida em desfavor de **{banco_up}**"
     poderes = (f"**PODERES:** O OUTORGANTE nomeia e constitui {lhe} os necessários poderes para representá-lo, em "
-               f"juízo ou fora dele, {acao}, podendo, nesta ação, tudo praticar, requerer e assinar, com poderes para "
+               f"juízo ou fora dele, {acao}, podendo, {nesta}, tudo praticar, requerer e assinar, com poderes para "
                f"{extras}, acompanhar quaisquer recursos em todos os termos ou instâncias, responder perante "
                f"qualquer repartição pública ou privada, autarquia ou órgão federal, estadual ou municipal no que se "
-               f"refere a esta ação em específico, e ainda praticar todos os demais atos que se fizerem necessários "
+               f"refere a {esta} em específico, e ainda praticar todos os demais atos que se fizerem necessários "
                f"ao integral cumprimento do presente mandato, para o que confere os mais amplos poderes, bem como os "
                f"contidos na cláusula *ad judicia*, podendo, ainda, substabelecer, no todo ou em parte, com ou sem "
                f"reserva, os poderes ora conferidos, que se destinam especialmente à representação do OUTORGANTE "
@@ -970,6 +1072,28 @@ def _procuracao_extrajudicial(c: dict, banco_up: str, lhe: str, outorgados: str,
         Bloco("assinatura", _assinatura_cliente(c, "OUTORGANTE")),
     ]
     return blocos
+
+
+def _procuracao_outro_extrajudicial(c: dict, parte_up: str, caso: str, lhe: str, outorgados: str, varios: bool,
+                                    cidade: str) -> list[Bloco]:
+    """Serviço personalizado sem processo: poderes para atuar e negociar fora da Justiça."""
+    perante = f"perante **{parte_up}** e perante" if parte_up else "perante"
+    poderes = (f"**PODERES:** O OUTORGANTE nomeia e constitui {lhe} os necessários poderes para representá-lo "
+               f"extrajudicialmente {perante} quaisquer pessoas físicas ou jurídicas, cartórios, tabelionatos, "
+               "órgãos públicos, Procon, plataforma consumidor.gov.br e demais repartições públicas ou privadas, "
+               "podendo negociar, propor, aceitar e recusar acordos, transigir, firmar termos de acordo e de "
+               "distrato, notificar e contranotificar, requerer e receber documentos e informações, receber quantias "
+               "e dar quitação, e praticar todos os demais atos necessários ao integral cumprimento do presente "
+               "mandato, podendo, ainda, substabelecer, no todo ou em parte, com ou sem reserva, os poderes ora "
+               f"conferidos, que se destinam especialmente ao seguinte caso: {caso}{_ponto(caso)}")
+    return [
+        Bloco("titulo", "PROCURAÇÃO"),
+        Bloco("texto", f"**OUTORGANTE:** {_qualif_cliente(c)}."),
+        Bloco("texto", f"**OUTORGADO{'S' if varios else ''}:** {outorgados}."),
+        Bloco("texto", poderes),
+        Bloco("centro", f"{cidade}, {data_extenso()}."),
+        Bloco("assinatura", _assinatura_cliente(c, "OUTORGANTE")),
+    ]
 
 
 def pendentes(blocos: list[Bloco]) -> bool:
@@ -1367,8 +1491,8 @@ async def gerar_pacote(contact_id: str, lead: dict, fechamento: bool) -> list[tu
             saida += [(f"{nome}-{tag}.pdf", pdf, "application/pdf"),
                       (f"{nome}-{tag}.docx", dx,
                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document")]
-    if not tem_processo(tipo):
-        return saida  # sem processo, sem laudo
+    if tipo not in BANCARIOS_COM_PROCESSO:
+        return saida  # laudo só no bancário com processo
     media = None
     if lead.get("modalidade") in bacen.SERIES and lead.get("mes_contratacao"):
         try:
