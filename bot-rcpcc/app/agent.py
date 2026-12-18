@@ -387,6 +387,33 @@ def _divida(ctx: Contexto, *valores) -> float:
                [float(lead.get("valor_divida_atual") or 0), float(lead.get("valor_financiado") or 0)])
 
 
+def fora_do_escopo(lead: dict) -> float:
+    """Dívida bancária já informada e abaixo do mínimo, num lead que o advogado não pegou para si: o caso está fora
+    do escopo e a conversa acaba. Devolve o valor da dívida (0 se não é o caso)."""
+    if (lead.get("_perfil") in ("cliente", "parceiro") or lead.get("fechado_pelo_advogado") or lead.get("honorarios")
+            or lead.get("area") not in (None, "bancario")):
+        return 0
+    divida = max(float(lead.get("valor_divida_atual") or 0), float(lead.get("valor_financiado") or 0))
+    return divida if honorarios.abaixo_do_minimo(divida) else 0
+
+
+def nota_descartado(lead: dict) -> str | None:
+    """Lead já descartado (fora do escopo) que voltou a escrever: a Dani reconhece e não retoma o funil."""
+    divida = fora_do_escopo(lead)
+    if not divida:
+        return None
+    avisado = (lead.get("_fora_do_escopo") or {}).get("avisado")
+    inicio = ("ele JÁ RECEBEU a mensagem de fora do escopo" if avisado else
+              "se ele ainda não recebeu a mensagem de fora do escopo, dê agora")
+    return (f"[sistema: LEAD DESCARTADO. A dívida que ele informou ({honorarios._brl(divida)}) está abaixo do mínimo: "
+            f"o caso está fora do escopo e {inicio}. NÃO retome a qualificação, NÃO pergunte de novo o valor da "
+            "dívida nem dados do contrato, NÃO faça proposta, NÃO agende. Responda com educação e de forma curta só "
+            "o que ele perguntou (por exemplo, o que o escritório faz), sem citar o valor mínimo, despeça-se e chame "
+            "`encerrar_atendimento` (com o e-mail, se ele mandar para receber os conteúdos). Só saia disso se ele "
+            "disser que a dívida total é bem maior (chame `registrar_lead` com o novo total) ou se pedir para falar "
+            "com uma pessoa ou reclamar (`transferir_humano` categoria pedido_do_lead).]")
+
+
 def _barrar_minimo(divida: float) -> str | None:
     s = settings()
     minimo = f"R$ {s.valor_minimo_caso:,.0f}".replace(",", ".")

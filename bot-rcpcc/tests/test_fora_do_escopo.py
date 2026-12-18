@@ -1,0 +1,157 @@
+"""Lead fora do escopo (dívida abaixo do mínimo): a conversa acaba e não volta a pedir o valor da dívida."""
+import asyncio
+import mimetypes
+import time
+from pathlib import Path
+
+import pytest
+
+FORA = ("Entendi. Infelizmente o seu caso está fora do nosso escopo de trabalho atual. Se quiser, posso te "
+        "cadastrar para receber nossos conteúdos por e-mail.")
+
+
+@pytest.fixture
+def amb(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "fe.db"))
+    monkeypatch.setenv("WEBHOOK_SECRET", "x")
+    from app import config, db, digisac, agent, main
+    config.settings.cache_clear(); db._conn = None
+    r = {"chamadas": [], "enviados": [], "fechados": [], "resposta": FORA}
+
+    async def get_contato(cid):
+        return {"name": "Lead Teste", "data": {"number": "5511900000001"}}
+
+    async def enviar_texto(cid, texto, service_id=None):
+        r["enviados"].append((cid, texto))
+
+    async def responder(ctx, historico, conteudo):
+        r["chamadas"].append(conteudo)
+        texto = r["resposta"]
+        return texto, historico + [{"role": "user", "content": conteudo},
+                                   {"role": "assistant", "content": [{"type": "text", "text": texto}]}]
+
+    async def montar(msgs):
+        return [{"type": "text", "text": "[recebido]"}] + [{"type": "text", "text": m["text"]} for m in msgs], False
+
+    async def ticket_atual(cid):
+        return {"id": "t1", "userId": None}
+
+    async def encerrar_ticket(cid):
+        r["fechados"].append(cid)
+    monkeypatch.setattr(digisac, "get_contato", get_contato)
+    monkeypatch.setattr(digisac, "enviar_texto", enviar_texto)
+    monkeypatch.setattr(digisac, "ticket_atual", ticket_atual)
+    monkeypatch.setattr(digisac, "encerrar_ticket", encerrar_ticket)
+    monkeypatch.setattr(agent, "responder", responder)
+    monkeypatch.setattr(main, "_montar_conteudo", montar)
+    dormir = asyncio.sleep
+    monkeypatch.setattr(main.asyncio, "sleep", lambda *_: dormir(0))
+    yield db, main, agent, r
+    config.settings.cache_clear(); db._conn = None
+
+
+def _txt(conteudo):
+    return " ".join(b.get("text") or "" for b in conteudo)
+
+
+def _novo_lead(db, cid, divida=7_000, **extra):
+    db.get_conversa(cid); db.salvar_conversa(cid, fluxo="rcpcc", origem="anuncio")
+    db.salvar_lead(cid, {"valor_divida_atual": divida, **extra}, 10, "desqualificado")
+
+
+def test_dani_diz_fora_do_escopo_e_a_conversa_fecha_mesmo_sem_encerrar(amb):
+    db, main, agent, r = amb
+    from app import followup
+    _novo_lead(db, "e1")
+    asyncio.run(main._atender("e1", [{"text": "uns 7.000"}]))
+    conv = db.get_conversa("e1")
+    assert conv["status"] == "encerrado" and conv["followups"] == followup.TOTAL
+    assert r["fechados"] == ["e1"]
+    assert db.get_lead("e1")["_fora_do_escopo"]["avisado"] is True
+
+
+def test_lead_descartado_volta_e_dani_nao_pergunta_a_divida_de_novo(amb):
+    db, main, agent, r = amb
+    _novo_lead(db, "e2")
+    asyncio.run(main._atender("e2", [{"text": "uns 7.000"}]))
+    r["resposta"] = "Trabalhamos com revisão de contratos bancários. Obrigada pelo contato!"
+    asyncio.run(main._atender("e2", [{"text": "Qual é o escopo de vcs?"}]))
+    nota = _txt(r["chamadas"][-1])
+    assert "LEAD DESCARTADO" in nota and "JÁ RECEBEU" in nota and "NÃO pergunte de novo o valor" in nota
+    assert "20.000" not in nota  # nunca cita o valor mínimo
+    assert db.get_conversa("e2")["status"] == "encerrado"
+    assert r["fechados"] == ["e2", "e2"]
+
+
+def test_followup_nao_vai_para_lead_fora_do_escopo(amb, monkeypatch):
+    db, main, agent, r = amb
+    from app import followup
+    agora = time.time()
+    # estado antigo (antes da correção): fora do escopo, mas a conversa ficou em triagem com lembretes pendentes
+    _novo_lead(db, "e3")
+    db.salvar_conversa("e3", status="triagem", ultimo_contato=agora - 30 * 3600, followups=2,
+                       mensagens=[{"role": "assistant", "content": [{"type": "text", "text": FORA}]}])
+    db.get_conversa("ok1"); db.salvar_conversa("ok1", fluxo="rcpcc", status="triagem",
+                                               ultimo_contato=agora - 30 * 3600)
+    db.salvar_lead("ok1", {"valor_divida_atual": 60_000}, 60, "quente")
+    monkeypatch.setattr(followup, "proximo_envio", lambda *a: 0)
+
+    class Hora:
+        @staticmethod
+        def now(tz=None):
+            from datetime import datetime
+            return datetime(2026, 12, 10, 14, 0, tzinfo=tz)
+    monkeypatch.setattr(main, "datetime", Hora)
+    asyncio.run(main._rodar_followups(Path("/nao-existe"), mimetypes))
+    assert [c for c, _ in r["enviados"]] == ["ok1"]
+    conv = db.get_conversa("e3")
+    assert conv["status"] == "encerrado" and conv["followups"] == followup.TOTAL
+    assert db.get_lead("e3")["_fora_do_escopo"]["avisado"] is True  # achou a mensagem no histórico
+    assert r["fechados"] == ["e3"]
+
+
+def test_repescagem_ignora_lead_fora_do_escopo(amb):
+    db, main, agent, r = amb
+    antigo = time.time() - 10 * 86400
+    for cid, divida in (("e4", 7_000), ("ok2", 60_000)):
+        _novo_lead(db, cid, divida)
+        db.salvar_conversa(cid, status="triagem", ultimo_contato=antigo)
+    assert [c["contact_id"] for c in main._candidatos_repescagem(3)] == ["ok2"]
+
+
+def test_lead_que_informa_total_maior_volta_ao_funil(amb):
+    db, main, agent, r = amb
+    _novo_lead(db, "e5")
+    asyncio.run(main._atender("e5", [{"text": "uns 7.000"}]))
+
+    async def responder(ctx, historico, conteudo):
+        lead = db.get_lead("e5"); lead["valor_divida_atual"] = 45_000
+        db.salvar_lead("e5", lead, 60, "quente")
+        return "Entendi, com o consignado o total muda. Qual o banco?", historico
+    main.agent.responder = responder
+    asyncio.run(main._atender("e5", [{"text": "esqueci, tenho mais 38 mil de consignado"}]))
+    assert db.get_conversa("e5")["status"] == "triagem"
+    assert "_fora_do_escopo" not in db.get_lead("e5")
+
+
+def test_caso_pequeno_que_o_advogado_fechou_nao_e_descartado(amb):
+    db, main, agent, r = amb
+    assert agent.fora_do_escopo({"valor_divida_atual": 7_000}) == 7_000
+    assert not agent.fora_do_escopo({"valor_divida_atual": 7_000, "fechado_pelo_advogado": True})
+    assert not agent.fora_do_escopo({"valor_divida_atual": 7_000, "_perfil": "cliente"})
+    assert not agent.fora_do_escopo({"valor_divida_atual": 7_000, "area": "imobiliario"})
+    assert not agent.fora_do_escopo({"valor_divida_atual": 25_000})
+    assert not agent.fora_do_escopo({})
+
+
+def test_lead_encerrado_que_volta_fica_em_triagem(amb):
+    """Quem responde à repescagem (ou volta depois da despedida) não pode continuar marcado como encerrado."""
+    db, main, agent, r = amb
+    from app import followup
+    _novo_lead(db, "v1", 60_000)
+    db.salvar_conversa("v1", status="encerrado", followups=followup.TOTAL)
+    r["resposta"] = "Que bom que voltou! Qual o banco do contrato?"
+    asyncio.run(main._atender("v1", [{"text": "oi, ainda tenho interesse"}]))
+    conv = db.get_conversa("v1")
+    assert conv["status"] == "triagem" and conv["followups"] == 0
+    assert r["fechados"] == []

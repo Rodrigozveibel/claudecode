@@ -1146,6 +1146,8 @@ async def _atender(cid: str, msgs: list[dict], nota_extra: str | None = None):
         conteudo.insert(1, {"type": "text", "text": nota_validada})
         lead = db.get_lead(cid); lead["_proposta_validada_informada"] = True
         db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
+    if conv["status"] == "triagem" and not eh_cliente and (nota_desc := agent.nota_descartado(db.get_lead(cid))):
+        conteudo.insert(1, {"type": "text", "text": nota_desc})
     if conv["followups"]:
         conteudo.insert(1, {"type": "text", "text": "[nota do sistema: antes desta mensagem você enviou "
                             f"{conv['followups']} lembrete(s) automático(s) porque o lead tinha sumido]"})
@@ -1175,6 +1177,10 @@ async def _atender(cid: str, msgs: list[dict], nota_extra: str | None = None):
 
     # relê o status: se a equipe entrou durante o envio, não sobrescreve com o status antigo
     atual = db.get_conversa(cid)["status"]
+    if atual == status_antes and conv["status"] != status_antes:
+        # voltou do encerrado: segue em triagem (antes ficava "encerrado" para sempre: sem lembretes, e a repescagem
+        # contava quem respondeu como "não respondeu" e fechava o chamado no meio da conversa)
+        atual = conv["status"]
     novo = atual if atual in calado and not ctx.status_novo else (ctx.status_novo or atual)
     extra = {}
     if novo == "humano" and atual != "humano":
@@ -1186,6 +1192,41 @@ async def _atender(cid: str, msgs: list[dict], nota_extra: str | None = None):
                        ultimo_contato=time.time(), followups=0, followup_em=0, **extra)
     if "encerrar" in ctx.eventos:
         await digisac.encerrar_ticket(cid)
+    if novo in (*followup.COM_ALERTA, "encerrado") and not eh_cliente:
+        await _descartar_se_fora_do_escopo(cid, texto, "encerrar" in ctx.eventos)
+
+
+def _ja_disse_escopo(historico: list[dict]) -> bool:
+    """A Dani já mandou a mensagem de fora do escopo nesta conversa (só o que ela escreveu, não as notas)."""
+    for m in historico or []:
+        if m.get("role") != "assistant":
+            continue
+        blocos = m["content"] if isinstance(m.get("content"), list) else [{"type": "text", "text": m.get("content")}]
+        if any(b.get("type") == "text" and "escopo" in str(b.get("text") or "").lower() for b in blocos):
+            return True
+    return False
+
+
+async def _descartar_se_fora_do_escopo(cid: str, texto: str | None, ja_encerrou: bool) -> bool:
+    """Dívida abaixo do mínimo: a conversa acaba aqui mesmo que a Dani esqueça de chamar encerrar_atendimento.
+    Sem lembretes, sem repescagem, chamado fechado. Se o lead voltar, ela recebe a nota de lead descartado."""
+    lead = db.get_lead(cid)
+    divida = agent.fora_do_escopo(lead)
+    if not divida:
+        if lead.pop("_fora_do_escopo", None) is not None:  # informou um total maior: volta ao funil normal
+            db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
+        return False
+    marca = lead.get("_fora_do_escopo") or {"em": time.time()}
+    marca["divida"] = divida
+    marca["avisado"] = bool(marca.get("avisado") or ja_encerrou or "escopo" in (texto or "").lower()
+                            or _ja_disse_escopo(db.get_conversa(cid)["mensagens"]))
+    lead["_fora_do_escopo"] = marca
+    db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
+    db.salvar_conversa(cid, status="encerrado", followups=followup.TOTAL, followup_em=time.time())
+    if not ja_encerrou:
+        log.info("Contato %s fora do escopo (dívida %s): conversa encerrada (%s)", cid, divida,
+                 await _fechar_chamado_da_dani(cid))
+    return True
 
 
 def _esperando_equipe(cid: str) -> None:
@@ -1421,10 +1462,14 @@ async def _rodar_followups(pasta, mimetypes) -> int:
     enviados = 0
     for c in db.conversas_em_silencio(followup.STATUS_COM_FOLLOWUP, followup.TOTAL):
         n = c["followups"]
+        lead = db.get_lead(c["contact_id"])
+        if c["status"] in followup.COM_ALERTA and agent.fora_do_escopo(lead):
+            # caso fora do escopo: nada de lembrete perguntando a dívida de novo
+            await _descartar_se_fora_do_escopo(c["contact_id"], None, False)
+            continue
         quando = followup.proximo_envio(n, c["ultimo_contato"], c["followup_em"] or 0, s.fuso)
         if quando is None or quando > agora:
             continue
-        lead = db.get_lead(c["contact_id"])
         texto, material = followup.mensagem(c["status"], n, lead.get("nome") or "", lead)
         try:  # um lead com erro não pode travar a fila dos outros
             await digisac.enviar_texto(c["contact_id"], texto, c["service_id"])
@@ -1530,7 +1575,8 @@ def _candidatos_repescagem(dias: float) -> list[dict]:
     agora = time.time()
     out = []
     for c in db.conversas_paradas(followup.COM_ALERTA, agora - dias * 86400):
-        if db.get_lead(c["contact_id"]).get("_perfil") in ("cliente", "parceiro"):
+        lead = db.get_lead(c["contact_id"])
+        if lead.get("_perfil") in ("cliente", "parceiro") or agent.fora_do_escopo(lead):
             continue
         if (c.get("reuniao_inicio") or 0) > agora:
             continue
