@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import logging
 from dataclasses import dataclass, field
@@ -772,6 +773,10 @@ def _sem_thinking(historico: list[dict]) -> list[dict]:
     return limpo
 
 
+_DISSE_QUE_PASSOU = re.compile(
+    r"\b(j[áa] )?(passei|repassei|encaminhei|transferi)\b.{0,60}\b(equipe|eles|advogad|time)\b", re.I | re.S)
+
+
 async def responder(ctx: Contexto, historico: list[dict], conteudo_usuario: list[dict]) -> tuple[str, list[dict]]:
     """Roda o loop de ferramentas. Devolve (texto final para o lead, histórico atualizado)."""
     s = settings()
@@ -780,6 +785,7 @@ async def responder(ctx: Contexto, historico: list[dict], conteudo_usuario: list
                "cache_control": {"type": "ephemeral"}}]
 
     texto_final = ""
+    corrigiu = False
     for _ in range(10):
         resp = await client().beta.messages.create(
             model=s.claude_model,
@@ -808,6 +814,19 @@ async def responder(ctx: Contexto, historico: list[dict], conteudo_usuario: list
             continue
         uses = [b for b in resp.content if b.type == "tool_use"]
         if not uses:
+            if (not corrigiu and ctx.status_novo != "humano" and _DISSE_QUE_PASSOU.search(texto_final)):
+                # alucinação: disse que passou para a equipe sem chamar transferir_humano (o lead ficaria no vácuo)
+                corrigiu = True
+                log.warning("Contato %s: Dani disse que passou para a equipe sem transferir; corrigindo",
+                            ctx.contact_id)
+                messages.append({"role": "user", "content": [{"type": "text", "text": (
+                    "[sistema: você escreveu que passou o caso para a equipe/advogado, mas NÃO chamou "
+                    "`transferir_humano`, então nada foi passado. Se o caso deve ir para a equipe, chame "
+                    "`transferir_humano` agora e escreva a resposta final ao lead. Se não deve (por exemplo, "
+                    "consignado ou fora do escopo), escreva a resposta final SEM dizer que passou para ninguém. "
+                    "Não mencione esta nota.]")}]})
+                texto_final = ""
+                continue
             break
         resultados = []
         for u in uses:

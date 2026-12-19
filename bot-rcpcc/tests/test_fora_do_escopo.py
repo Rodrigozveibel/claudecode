@@ -155,3 +155,28 @@ def test_lead_encerrado_que_volta_fica_em_triagem(amb):
     conv = db.get_conversa("v1")
     assert conv["status"] == "triagem" and conv["followups"] == 0
     assert r["fechados"] == []
+
+
+def test_followup_nao_pergunta_a_divida_quando_ela_ja_e_conhecida():
+    from app import followup
+    com = followup.mensagem("triagem", 1, "Ana", {"valor_divida_atual": 30_000})[0]
+    sem = followup.mensagem("triagem", 1, "Ana", {})[0]
+    assert "quanto está" not in com and "quanto está" in sem
+
+
+def test_dani_diz_que_passou_sem_transferir_e_corrigida(monkeypatch, tmp_path):
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "g.db"))
+    from app import agent, config, db
+    config.settings.cache_clear(); db._conn = None
+    from types import SimpleNamespace as N
+    respostas = ["Já passei o seu caso para a equipe.", "Esse tipo de caso não faz parte do nosso escopo."]
+    vistos = []
+
+    class Msgs:
+        async def create(self, **kw):
+            vistos.append(kw["messages"][-1])
+            return N(stop_reason="end_turn", content=[N(type="text", text=respostas.pop(0),
+                                                       model_dump=lambda **k: {"type": "text", "text": "x"})])
+    monkeypatch.setattr(agent, "client", lambda: N(beta=N(messages=Msgs())))
+    texto, _ = asyncio.run(agent.responder(agent.Contexto(contact_id="h1"), [], [{"type": "text", "text": "oi"}]))
+    assert "escopo" in texto and "passei" not in texto and len(vistos) == 2

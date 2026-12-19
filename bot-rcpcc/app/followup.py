@@ -137,4 +137,9 @@ def mensagem(status: str, enviados: int, nome: str, lead: dict | None = None) ->
     if enviados == TOTAL - 1 and status in COM_ALERTA:
         return despedida(lead or {}, status, primeiro)[0], None
     texto, material = MENSAGENS[status][enviados]
+    sabe_valor = (lead or {}).get("valor_divida_atual") or (lead or {}).get("valor_financiado")
+    if status == "triagem" and enviados == 1 and sabe_valor:
+        # já contou o valor: não pergunta de novo
+        texto = ("Bom dia{nome}! Só passando para saber se posso te ajudar com o que falta. A análise inicial é "
+                 "gratuita e sem compromisso. Podemos continuar?")
     return texto.format(nome=f", {primeiro}" if primeiro else ""), material
