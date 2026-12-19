@@ -10,7 +10,7 @@ REVISÃO DE CONTRATOS BANCÁRIOS. Pode me contar um pouquinho sobre o seu caso?"
   perguntas para te indicar a solução mais adequada, tudo bem?"
 - "Suas dívidas são com qual banco (ou quais bancos)?"
 - "Hoje suas dívidas são de quais tipos de contrato? (cartão de crédito, cheque especial, empréstimo pessoal,
-  consignado, empréstimo com garantia, financiamento imobiliário ou de veículo)"
+  empréstimo com garantia, financiamento imobiliário ou de veículo)"
 - "Qual é o valor da dívida acumulado hoje, mais ou menos?"
 - "Você está com parcelas em atraso? Desde quando?"
 - "Já recebeu alguma cobrança do banco, extrajudicial ou judicial?"

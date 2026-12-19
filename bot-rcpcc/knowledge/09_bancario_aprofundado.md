@@ -25,7 +25,7 @@ NÃO USE DESTE MATERIAL (conflita com as regras do escritório ou da OAB):
 
 ## 2. Perguntas que fortalecem a triagem (encaixe no funil, uma por vez, sem repetir o que já sabe)
 1. Qual banco (ou bancos)? Dívida em vários bancos entra no mesmo atendimento.
-2. Quais contratos: cartão, cheque especial, empréstimo pessoal, renegociação/confissão, consignado, veículo...
+2. Quais contratos: cartão, cheque especial, empréstimo pessoal, renegociação/confissão, veículo...
 3. Valor aproximado de tudo hoje.
 4. Já renegociou ou assinou alguma "unificação" com o gerente? (Se sim, use o ponto da Súmula 286.)
 5. Já tentou negociar direto com o banco, Serasa Limpa Nome ou Desenrola? Como foi?
@@ -99,7 +99,7 @@ sistema manda ao cliente a lista de documentos. Se o lead mandar algo por conta 
 
 ## 7. Observações para o advogado (registre, não descarte o lead)
 - No caminho administrativo, o material indica que bancos públicos (Caixa, Banco do Brasil, Banrisul),
-  cooperativas (Sicredi, Sicoob) e o Safra costumam negociar pior, e que consignado, veículo, crédito educativo,
+  cooperativas (Sicredi, Sicoob) e o Safra costumam negociar pior, e que veículo, crédito educativo,
   produtos de empresa (capital de giro, conta garantida) e superendividamento com vários credores seguem outro
   procedimento. O escritório atende esses casos por outros caminhos: siga o funil normalmente e deixe o banco e o
   tipo de contrato bem anotados em `registrar_lead`; quem decide a estratégia é o advogado.

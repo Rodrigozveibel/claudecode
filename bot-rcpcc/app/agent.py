@@ -57,7 +57,7 @@ LEAD_FIELDS = {
     "ja_tem_advogado_ou_acao": _nullable("boolean", "Já tem advogado ou ação sobre o contrato"),
     "quitado_ha_mais_de_10_anos": _nullable("boolean", "Contrato quitado há mais de 10 anos"),
     "superendividado": _nullable("boolean", "Várias dívidas comprometendo o mínimo existencial"),
-    "tipos_contrato": _nullable("string", "Tipos de contrato com dívida (cartão, pessoal, consignado, veículo...)"),
+    "tipos_contrato": _nullable("string", "Tipos de contrato com dívida (cartão, pessoal, veículo...)"),
     "valor_divida_atual": _nullable("number", "Valor total da dívida acumulada hoje em R$"),
     "inadimplente_desde": _nullable("string", "Desde quando está inadimplente (MM/AAAA ou texto)"),
     "cobranca_administrativa": _nullable("boolean", "Já recebeu cobrança administrativa"),

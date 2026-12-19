@@ -3,7 +3,7 @@
 
 - O que é a RCPCC? Ação que busca analisar e, se necessário, modificar cláusulas de contratos bancários
   (empréstimos, cartões, cheque especial, capital de giro) consideradas abusivas, com base na legislação.
-- Contratos mais comuns: empréstimo pessoal, financiamento de veículo, consignado, cartão de crédito, cheque
+- Contratos mais comuns: empréstimo pessoal, financiamento de veículo, cartão de crédito, cheque
   especial e capital de giro.
 - Leis aplicáveis: Código de Defesa do Consumidor, Código Civil, jurisprudência do STJ e normas do Banco Central.
 - [CORRIGIDO] Prazo: para pedir a revisão e a devolução do que foi pago a mais em contrato bancário, o STJ aplica
