@@ -68,6 +68,9 @@ class Settings(BaseSettings):
     # quando a Dani conduz a venda (dívida bancária até o limite), manda ao lead a análise preliminar em PDF
     enviar_analise_ao_lead: bool = True
     # ===== Assinatura digital (ZapSign) =====
+    asaas_api_key: str = ""                           # vazio = cobrança automática desligada
+    asaas_api_url: str = "https://api.asaas.com/v3"   # teste: https://api-sandbox.asaas.com/v3
+    asaas_webhook_token: str = ""                     # o mesmo token cadastrado no webhook do Asaas
     zapsign_api_token: str = ""                       # vazio = assinatura automática desligada
     zapsign_api_url: str = "https://api.zapsign.com.br/api/v1"
     zapsign_email_escritorio: str = ""                # opcional: o ZapSign também manda por e-mail o link do advogado

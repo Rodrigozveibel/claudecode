@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 
 from . import (agent, assinatura, audio, clientes, comandos, db, digisac, followup, imagens, materiais, origem,
-               validacao, zapsign)
+               validacao, zapsign, asaas)
 from .config import settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -47,7 +47,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 async def _lifespan(_app):
     db.conn()
     tasks = [asyncio.create_task(_loop_followup()), asyncio.create_task(_loop_lembrete_reuniao()),
-             asyncio.create_task(_loop_zapsign()), asyncio.create_task(_loop_repescagem()),
+             asyncio.create_task(_loop_zapsign()), asyncio.create_task(_loop_cobranca()), asyncio.create_task(_loop_repescagem()),
              asyncio.create_task(_loop_assumir()), asyncio.create_task(_loop_retentar()),
              asyncio.create_task(_apresentar_equipe())]
     yield
@@ -310,6 +310,28 @@ async def enviar_contrato(secret: str = "", contact_id: str = "", vencimento: st
     if secret != settings().webhook_secret or not contact_id:
         raise HTTPException(403)
     return await comandos._aprovar({"contact_id": contact_id, "primeiro_vencimento": vencimento or None})
+
+
+@app.get("/teste-asaas")
+async def teste_asaas(secret: str = ""):
+    """Confere a chave do Asaas e mostra o resumo das cobranças (pagas, pendentes e atrasadas)."""
+    if secret != settings().webhook_secret:
+        raise HTTPException(403)
+    try:
+        return {**await asaas.testar(), "cobrancas": asaas.resumo()}
+    except Exception as e:
+        return {"configurado": asaas.configurado(), "ok": False, "erro": str(e)[:300]}
+
+
+@app.post("/webhook/asaas")
+async def webhook_asaas(request: Request):
+    s = settings()
+    if not s.asaas_webhook_token or request.headers.get("asaas-access-token") != s.asaas_webhook_token:
+        raise HTTPException(403)
+    ev = await request.json()
+    if ev.get("event") in ("PAYMENT_RECEIVED", "PAYMENT_CONFIRMED"):
+        await asaas.pagamento_recebido(ev)
+    return {"ok": True}
 
 
 @app.get("/teste-zapsign")
@@ -1691,6 +1713,17 @@ async def _enviar_ou_alertar(r: dict, texto: str, hora: str) -> None:
                     f"Mande o link manualmente ou ligue para ele. Mensagem: {texto}")
             except Exception:
                 log.exception("Falha ao avisar advogado do lembrete")
+
+
+async def _loop_cobranca():
+    """De hora em hora: lembretes de pagamento (2 dias antes, no dia, 3 e 7 dias depois) e alerta de atraso."""
+    while True:
+        try:
+            if asaas.configurado():
+                await asaas.conferir_cobrancas()
+        except Exception:
+            log.exception("Falha na cobrança dos honorários")
+        await asyncio.sleep(3600)
 
 
 async def _loop_zapsign():

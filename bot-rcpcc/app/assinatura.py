@@ -18,7 +18,7 @@ from datetime import date, datetime, timedelta
 from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo
 
-from . import db, digisac, documentos, honorarios, materiais, zapsign
+from . import asaas, db, digisac, documentos, honorarios, materiais, zapsign
 from .config import settings
 
 log = logging.getLogger("assinatura")
@@ -475,6 +475,10 @@ async def verificar_assinaturas() -> int:
             await agent._avisar_advogado(ctx, "CONTRATO ASSINADO - emitir a cobrança",
                                          f"{a['nome']}\nHonorário inicial: {inicial} ({a['pagamento']}), "
                                          f"1º vencimento {a['vencimento']}."
+                                         + ("\nA cobrança vai para o Asaas automaticamente." if asaas.configurado() else "")
+                                         + f"\nPara o Astrea (cadastro manual): cliente {a['nome']}, contrato "
+                                           f"assinado, honorários {inicial} ({a['pagamento']}), 1º vencimento "
+                                           f"{a['vencimento']}."
                                          + (f"\nFalta a sua assinatura: {a.get('link_escritorio') or 'veja no ZapSign'}"
                                             if falta_escritorio else ""))
             primeiro = (a.get("signatario") or a["nome"]).split(" ")[0].title()
@@ -487,10 +491,35 @@ async def verificar_assinaturas() -> int:
                     log.exception("Falha ao enviar o checklist a %s", a["cid"])
             lead["documentos_pedidos_em"] = time.time()
             db.salvar_lead(a["cid"], lead, lead.get("_score"), lead.get("_classificacao"))
+            await _lancar_cobranca(token, a, lead, ctx)
         else:
             seguir.append(token)
     db.kv_set("zapsign_envios", json.dumps(seguir))
     return assinados
+
+
+async def _lancar_cobranca(token: str, a: dict, lead: dict, ctx) -> None:
+    """Contrato assinado: cria as cobranças no Asaas e manda o link da primeira ao cliente."""
+    from . import agent
+    if not asaas.configurado():
+        return
+    try:
+        r = await asaas.lancar(token, a, lead)
+        if r.get("ja_lancado") or not r.get("cobrancas"):
+            return
+        primeira = r["cobrancas"][0]
+        primeiro = (a.get("signatario") or a["nome"]).split(" ")[0].title()
+        await digisac.enviar_texto(
+            a["cid"], f"{primeiro}, já deixei a cobrança dos honorários pronta: {honorarios._brl(primeira['valor'])}, "
+                      f"vencimento em {asaas._fmt_data(primeira['venc'])}. Pode pagar por PIX por este link: "
+                      f"{primeira['link']}\nAs demais parcelas chegam no seu e-mail e eu te aviso por aqui.",
+            db.get_conversa(a["cid"]).get("service_id"))
+        total = " + ".join(f"{honorarios._brl(c['valor'])} em {asaas._fmt_data(c['venc'])}" for c in r["cobrancas"])
+        await agent._avisar_advogado(ctx, "Cobrança lançada no Asaas", f"{a['nome']}: {total}.")
+    except Exception as e:
+        log.exception("Falha ao lançar a cobrança no Asaas (%s)", token)
+        await agent._avisar_advogado(ctx, "FALHA ao lançar a cobrança no Asaas",
+                                     f"{a['nome']}: lance a mão no Asaas. Motivo: {str(e)[:200]}")
 
 
 # ------------------------------------------------------------------ página
