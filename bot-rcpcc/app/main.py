@@ -313,11 +313,13 @@ async def enviar_contrato(secret: str = "", contact_id: str = "", vencimento: st
 
 
 @app.get("/teste-asaas")
-async def teste_asaas(secret: str = ""):
+async def teste_asaas(secret: str = "", criar: bool = False):
     """Confere a chave do Asaas e mostra o resumo das cobranças (pagas, pendentes e atrasadas)."""
     if secret != settings().webhook_secret:
         raise HTTPException(403)
     try:
+        if criar:
+            return await asaas.testar_lancamento()
         return {**await asaas.testar(), "cobrancas": asaas.resumo()}
     except Exception as e:
         return {"configurado": asaas.configurado(), "ok": False, "erro": str(e)[:300]}

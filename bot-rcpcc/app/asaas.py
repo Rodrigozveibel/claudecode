@@ -52,6 +52,24 @@ async def testar() -> dict:
             "producao", "clientes": r.get("totalCount")}
 
 
+async def testar_lancamento() -> dict:
+    """Só no ambiente de testes: cria um cliente fictício e a entrada + 2 parcelas, para validar o formato."""
+    if "sandbox" not in settings().asaas_api_url:
+        return {"ok": False, "erro": "só roda no ambiente de testes (sandbox)"}
+    a = {"cid": "teste", "nome": "Cliente Teste", "vencimento": date.today().strftime("%d/%m/%Y")}
+    lead = {"contratante": {"nome_completo": "Cliente Teste", "cpf": "52998224725", "email": "teste@example.com",
+                            "forma_pagamento": "parcelado", "parcelas": 2, "valor_divida": 15000}}
+    cliente = await _req("POST", "/customers", json={"name": "Cliente Teste", "cpfCnpj": "52998224725",
+                                                    "email": "teste@example.com"})
+    itens = calendario(honorarios.plano(15000), "parcelado", 2, a["vencimento"])
+    pagas = []
+    for venc, valor, desc in itens:
+        p = await _req("POST", "/payments", json={"customer": cliente["id"], "billingType": "PIX", "value": valor,
+                                                  "dueDate": venc, "description": desc})
+        pagas.append({"valor": valor, "venc": venc, "link": p.get("invoiceUrl"), "status": p.get("status")})
+    return {"ok": True, "cobrancas": pagas}
+
+
 def _cobrancas() -> dict:
     try:
         return json.loads(db.kv_get("asaas_cobrancas") or "{}")
