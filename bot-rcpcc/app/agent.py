@@ -398,15 +398,25 @@ def fora_do_escopo(lead: dict) -> float:
     return divida if honorarios.abaixo_do_minimo(divida) else 0
 
 
+def descartado(lead: dict) -> bool:
+    """Lead dispensado: a Dani já disse que o caso está fora do escopo (ou chamou encerrar_atendimento), ou a
+    dívida informada está abaixo do mínimo. Não recebe lembretes nem repescagem."""
+    if lead.get("_perfil") in ("cliente", "parceiro") or lead.get("fechado_pelo_advogado"):
+        return False
+    return bool(lead.get("_descartado") or fora_do_escopo(lead))
+
+
 def nota_descartado(lead: dict) -> str | None:
     """Lead já descartado (fora do escopo) que voltou a escrever: a Dani reconhece e não retoma o funil."""
-    divida = fora_do_escopo(lead)
-    if not divida:
+    if not descartado(lead):
         return None
-    avisado = (lead.get("_fora_do_escopo") or {}).get("avisado")
+    divida = fora_do_escopo(lead)
+    avisado = (lead.get("_fora_do_escopo") or {}).get("avisado") or lead.get("_descartado")
     inicio = ("ele JÁ RECEBEU a mensagem de fora do escopo" if avisado else
               "se ele ainda não recebeu a mensagem de fora do escopo, dê agora")
-    return (f"[sistema: LEAD DESCARTADO. A dívida que ele informou ({honorarios._brl(divida)}) está abaixo do mínimo: "
+    motivo = (f"A dívida que ele informou ({honorarios._brl(divida)}) está abaixo do mínimo" if divida else
+              "O caso dele já foi dispensado por estar fora do que o escritório faz")
+    return (f"[sistema: LEAD DESCARTADO. {motivo}: "
             f"o caso está fora do escopo e {inicio}. NÃO retome a qualificação, NÃO pergunte de novo o valor da "
             "dívida nem dados do contrato, NÃO faça proposta, NÃO agende. Responda com educação e de forma curta só "
             "o que ele perguntou (por exemplo, o que o escritório faz), sem citar o valor mínimo, despeça-se e chame "
@@ -478,6 +488,8 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
             db.salvar_conversa(ctx.contact_id, fluxo="rcpcc")
             score, classe, motivos = pontuar(lead)
             lead.update({"_score": score, "_classificacao": classe, "_motivos": motivos})
+            if lead.get("_descartado") and not honorarios.abaixo_do_minimo(_divida(ctx)) and _divida(ctx):
+                lead.pop("_descartado", None)  # informou um total que passa do mínimo: volta ao funil
             db.salvar_lead(ctx.contact_id, lead, score, classe)
             faltando = [k for k in ("modalidade", "mes_contratacao", "valor_financiado", "parcela",
                                     "n_parcelas", "em_dia", "tem_contrato_em_maos")
@@ -727,6 +739,9 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
             if args["categoria"] in ("comercial", "urgente") and (barrado := _barrar_minimo(_divida(ctx))):
                 return barrado
             ctx.status_novo = "humano"
+            if lead_d := db.get_lead(ctx.contact_id):
+                if lead_d.pop("_descartado", None) is not None:  # pediu uma pessoa: sai do descarte
+                    db.salvar_lead(ctx.contact_id, lead_d, lead_d.get("_score"), lead_d.get("_classificacao"))
             titulo = "URGENTE - " if args["urgente"] else ""
             corpo = f"{args['motivo']}\n{args['resumo_caso']}"
             lead = db.get_lead(ctx.contact_id)
@@ -748,6 +763,8 @@ async def executar_tool(ctx: Contexto, nome: str, args: dict) -> str:
                 lead["email_newsletter"] = args["email_newsletter"]
             db.salvar_lead(ctx.contact_id, lead, lead.get("_score"),
                            "newsletter" if args.get("email_newsletter") else lead.get("_classificacao"))
+            lead["_descartado"] = {"em": time.time(), "motivo": args.get("motivo")}
+            db.salvar_lead(ctx.contact_id, lead, lead.get("_score"), lead.get("_classificacao"))
             ctx.status_novo = "encerrado"
             ctx.eventos.append("encerrar")
             return json.dumps({"ok": True})

@@ -180,3 +180,37 @@ def test_dani_diz_que_passou_sem_transferir_e_corrigida(monkeypatch, tmp_path):
     monkeypatch.setattr(agent, "client", lambda: N(beta=N(messages=Msgs())))
     texto, _ = asyncio.run(agent.responder(agent.Contexto(contact_id="h1"), [], [{"type": "text", "text": "oi"}]))
     assert "escopo" in texto and "passei" not in texto and len(vistos) == 2
+
+
+def test_dispensa_sem_valor_tambem_descarta_e_fecha(amb):
+    """Dani diz "caso fora do escopo" (ex.: desconto pequeno, consignado) sem dívida registrada: encerra e não volta."""
+    db, main, agent, r = amb
+    from app import followup
+    db.get_conversa("d1"); db.salvar_conversa("d1", fluxo="rcpcc", origem="anuncio")
+    asyncio.run(main._atender("d1", [{"text": "o picpay desconta 18 reais"}]))
+    assert db.get_lead("d1").get("_descartado") and db.get_conversa("d1")["status"] == "encerrado"
+    assert r["fechados"] == ["d1"]
+    assert agent.descartado(db.get_lead("d1"))
+    db.salvar_conversa("d1", status="triagem", ultimo_contato=time.time() - 30 * 3600, followups=0)
+    assert [c["contact_id"] for c in db.conversas_em_silencio(followup.STATUS_COM_FOLLOWUP, 3)] == ["d1"]
+    asyncio.run(main._rodar_followups(Path("/x"), mimetypes))
+    assert r["enviados"] == [("d1", FORA)] or all(c != "d1" for c, _ in r["enviados"][1:])
+
+
+def test_followup_nao_vai_depois_de_cordialidade(amb, monkeypatch):
+    db, main, agent, r = amb
+    from app import followup
+    _novo = lambda cid: (db.get_conversa(cid), db.salvar_conversa(cid, fluxo="rcpcc", status="triagem",
+                         ultimo_contato=time.time() - 30 * 3600, mensagens=[{"role": "assistant", "content": [
+                             {"type": "text", "text": "Amém! 🙏" if cid == "k1" else "Qual o valor da dívida?"}]}]))
+    _novo("k1"); _novo("k2")
+    monkeypatch.setattr(followup, "proximo_envio", lambda *a: 0)
+
+    class Hora:
+        @staticmethod
+        def now(tz=None):
+            from datetime import datetime
+            return datetime(2026, 12, 10, 14, 0, tzinfo=tz)
+    monkeypatch.setattr(main, "datetime", Hora)
+    asyncio.run(main._rodar_followups(Path("/x"), mimetypes))
+    assert [c for c, _ in r["enviados"]] == ["k2"]

@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 
 from . import (agent, assinatura, audio, clientes, comandos, db, digisac, followup, imagens, materiais, origem,
-               validacao, zapsign, asaas)
+               validacao, zapsign, asaas, honorarios)
 from .config import settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -1220,6 +1220,32 @@ async def _atender(cid: str, msgs: list[dict], nota_extra: str | None = None):
         await _descartar_se_fora_do_escopo(cid, texto, "encerrar" in ctx.eventos)
 
 
+def _sem_pergunta_pendente(historico: list[dict]) -> bool:
+    """A última mensagem da Dani é curta e não pergunta nada."""
+    for m in reversed(historico or []):
+        if m.get("role") != "assistant":
+            continue
+        blocos = m["content"] if isinstance(m.get("content"), list) else [{"type": "text", "text": m.get("content")}]
+        texto = " ".join(str(b.get("text") or "") for b in blocos if b.get("type") == "text").strip()
+        if texto:
+            return len(texto) < 80 and "?" not in texto
+    return False
+
+
+_DISPENSA = re.compile(r"seu caso (est[aá] )?fora do (nosso )?escopo|fora do nosso escopo de trabalho", re.I)
+
+
+def _dispensada_no_historico(historico: list[dict]) -> bool:
+    """A Dani já mandou a mensagem de "seu caso está fora do nosso escopo" nesta conversa."""
+    for m in historico or []:
+        if m.get("role") != "assistant":
+            continue
+        blocos = m["content"] if isinstance(m.get("content"), list) else [{"type": "text", "text": m.get("content")}]
+        if any(b.get("type") == "text" and _DISPENSA.search(str(b.get("text") or "")) for b in blocos):
+            return True
+    return False
+
+
 def _ja_disse_escopo(historico: list[dict]) -> bool:
     """A Dani já mandou a mensagem de fora do escopo nesta conversa (só o que ela escreveu, não as notas)."""
     for m in historico or []:
@@ -1235,7 +1261,21 @@ async def _descartar_se_fora_do_escopo(cid: str, texto: str | None, ja_encerrou:
     """Dívida abaixo do mínimo: a conversa acaba aqui mesmo que a Dani esqueça de chamar encerrar_atendimento.
     Sem lembretes, sem repescagem, chamado fechado. Se o lead voltar, ela recebe a nota de lead descartado."""
     lead = db.get_lead(cid)
+    if texto and _DISPENSA.search(texto) and lead.get("_perfil") not in ("cliente", "parceiro") \
+            and not lead.get("fechado_pelo_advogado") and db.get_conversa(cid)["status"] != "humano":
+        lead["_descartado"] = lead.get("_descartado") or {"em": time.time(), "motivo": "mensagem de fora do escopo"}
+        db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
+    total = max(float(lead.get("valor_divida_atual") or 0), float(lead.get("valor_financiado") or 0))
+    if lead.get("_descartado") and total and not honorarios.abaixo_do_minimo(total) \
+            and not (texto and _DISPENSA.search(texto)):
+        lead.pop("_descartado")  # informou um total que passa do mínimo: volta ao funil
+        db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
     divida = agent.fora_do_escopo(lead)
+    if not divida and lead.get("_descartado"):
+        db.salvar_conversa(cid, status="encerrado", followups=followup.TOTAL, followup_em=time.time())
+        if not ja_encerrou:
+            log.info("Contato %s dispensado: conversa encerrada (%s)", cid, await _fechar_chamado_da_dani(cid))
+        return True
     if not divida:
         if lead.pop("_fora_do_escopo", None) is not None:  # informou um total maior: volta ao funil normal
             db.salvar_lead(cid, lead, lead.get("_score"), lead.get("_classificacao"))
@@ -1487,9 +1527,18 @@ async def _rodar_followups(pasta, mimetypes) -> int:
     for c in db.conversas_em_silencio(followup.STATUS_COM_FOLLOWUP, followup.TOTAL):
         n = c["followups"]
         lead = db.get_lead(c["contact_id"])
-        if c["status"] in followup.COM_ALERTA and agent.fora_do_escopo(lead):
+        if c["status"] in followup.COM_ALERTA and not agent.descartado(lead) \
+                and _dispensada_no_historico(db.get_conversa(c["contact_id"])["mensagens"]) \
+                and lead.get("_perfil") not in ("cliente", "parceiro") and not lead.get("fechado_pelo_advogado"):
+            lead["_descartado"] = {"em": agora, "motivo": "mensagem de fora do escopo (histórico)"}
+            db.salvar_lead(c["contact_id"], lead, lead.get("_score"), lead.get("_classificacao"))
+        if c["status"] in followup.COM_ALERTA and agent.descartado(lead):
             # caso fora do escopo: nada de lembrete perguntando a dívida de novo
             await _descartar_se_fora_do_escopo(c["contact_id"], None, False)
+            continue
+        if c["status"] == "triagem" and _sem_pergunta_pendente(db.get_conversa(c["contact_id"])["mensagens"]):
+            # a última fala da Dani foi só cordialidade ("Amém!", "de nada"): ninguém ficou devendo resposta
+            db.salvar_conversa(c["contact_id"], followups=followup.TOTAL, followup_em=agora)
             continue
         quando = followup.proximo_envio(n, c["ultimo_contato"], c["followup_em"] or 0, s.fuso)
         if quando is None or quando > agora:
@@ -1600,7 +1649,7 @@ def _candidatos_repescagem(dias: float) -> list[dict]:
     out = []
     for c in db.conversas_paradas(followup.COM_ALERTA, agora - dias * 86400):
         lead = db.get_lead(c["contact_id"])
-        if lead.get("_perfil") in ("cliente", "parceiro") or agent.fora_do_escopo(lead):
+        if lead.get("_perfil") in ("cliente", "parceiro") or agent.descartado(lead):
             continue
         if (c.get("reuniao_inicio") or 0) > agora:
             continue
