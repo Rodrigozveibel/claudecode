@@ -161,6 +161,20 @@ def conversas_em_silencio(status: tuple[str, ...], max_followups: int) -> list[d
     return [dict(r) for r in rows]
 
 
+def conversas_com_regua_acabada(status: tuple[str, ...], total: int) -> list[dict]:
+    """Leads cuja régua de lembretes já acabou (followups >= total) mas a conversa continua em aberto."""
+    agora = time.time()
+    marcas = ",".join("?" * len(status))
+    with _lock:
+        rows = conn().execute(
+            "SELECT contact_id, status, followups, ultimo_contato, followup_em, service_id FROM conversas "
+            f"WHERE status IN ({marcas}) AND fluxo='rcpcc' AND followups >= ? AND ultimo_contato > 0 "
+            "AND pausado_ate < ? AND followup_em < ?",
+            (*status, total, agora, agora - 3600),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def kv_get(chave: str) -> str | None:
     with _lock:
         row = conn().execute("SELECT valor FROM kv WHERE chave=?", (chave,)).fetchone()

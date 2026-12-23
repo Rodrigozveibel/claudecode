@@ -1524,6 +1524,10 @@ async def _rodar_followups(pasta, mimetypes) -> int:
     if ia_fora():  # a Dani não conseguiria responder quem voltar: lembrete espera a IA
         return 0
     enviados = 0
+    for c in db.conversas_com_regua_acabada(followup.COM_ALERTA, followup.TOTAL):
+        # régua acabou sem fechar o chamado (Digisac recusou, lembrete pulado...): fecha agora
+        log.info("Chamado de %s ficou aberto depois da régua; fechando", c["contact_id"])
+        await _encerrar_por_silencio(c)
     for c in db.conversas_em_silencio(followup.STATUS_COM_FOLLOWUP, followup.TOTAL):
         n = c["followups"]
         lead = db.get_lead(c["contact_id"])
@@ -1537,8 +1541,9 @@ async def _rodar_followups(pasta, mimetypes) -> int:
             await _descartar_se_fora_do_escopo(c["contact_id"], None, False)
             continue
         if c["status"] == "triagem" and _sem_pergunta_pendente(db.get_conversa(c["contact_id"])["mensagens"]):
-            # a última fala da Dani foi só cordialidade ("Amém!", "de nada"): ninguém ficou devendo resposta
+            # a última fala da Dani foi só cordialidade ("Amém!", "de nada"): sem lembretes, mas o chamado fecha
             db.salvar_conversa(c["contact_id"], followups=followup.TOTAL, followup_em=agora)
+            await _encerrar_por_silencio(c)
             continue
         quando = followup.proximo_envio(n, c["ultimo_contato"], c["followup_em"] or 0, s.fuso)
         if quando is None or quando > agora:

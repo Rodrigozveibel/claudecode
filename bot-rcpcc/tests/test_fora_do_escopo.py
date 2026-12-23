@@ -214,3 +214,26 @@ def test_followup_nao_vai_depois_de_cordialidade(amb, monkeypatch):
     monkeypatch.setattr(main, "datetime", Hora)
     asyncio.run(main._rodar_followups(Path("/x"), mimetypes))
     assert [c for c, _ in r["enviados"]] == ["k2"]
+
+
+def test_regua_acabada_sem_fechar_chamado_fecha_depois(amb, monkeypatch):
+    db, main, agent, r = amb
+    from app import followup
+    agora = time.time()
+    # cordialidade: sem lembrete, mas o chamado fecha
+    db.get_conversa("z1"); db.salvar_conversa("z1", fluxo="rcpcc", status="triagem", ultimo_contato=agora - 30 * 3600,
+                                              mensagens=[{"role": "assistant", "content": "Amém! 🙏"}])
+    # régua marcada como acabada (ex.: Digisac recusou o 3º) mas o chamado ficou aberto
+    db.get_conversa("z2"); db.salvar_conversa("z2", fluxo="rcpcc", status="triagem", ultimo_contato=agora - 30 * 3600,
+                                              followups=followup.TOTAL, followup_em=agora - 5 * 3600)
+    monkeypatch.setattr(followup, "proximo_envio", lambda *a: 0)
+
+    class Hora:
+        @staticmethod
+        def now(tz=None):
+            from datetime import datetime
+            return datetime(2026, 12, 10, 14, 0, tzinfo=tz)
+    monkeypatch.setattr(main, "datetime", Hora)
+    asyncio.run(main._rodar_followups(Path("/x"), mimetypes))
+    assert sorted(r["fechados"]) == ["z1", "z2"] and r["enviados"] == []
+    assert db.get_conversa("z1")["status"] == db.get_conversa("z2")["status"] == "encerrado"
