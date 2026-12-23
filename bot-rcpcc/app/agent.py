@@ -374,11 +374,16 @@ async def _avisar_advogado(ctx: Contexto, titulo: str, corpo: str) -> None:
     if lead.get("_score") is not None or lead.get("_classificacao"):
         texto += (f"\nScore: {lead.get('_score')} ({lead.get('_classificacao')})\n"
                   f"Motivos: {', '.join(lead.get('_motivos', []))}")
-    if s.advogado_whatsapp:
+    destinos = [s.advogado_whatsapp] if s.advogado_whatsapp else []
+    if lead.get("area") == "cobranca" or "pagamento" in titulo.lower() or "cobrança" in titulo.lower():
+        # assunto de cobrança e pagamento: a equipe (Regiane) também fica sabendo
+        from . import comandos
+        destinos += [n for n in comandos.numeros_equipe() if n and n not in destinos]
+    for numero in destinos:
         try:
-            await digisac.enviar_texto_numero(s.advogado_whatsapp, texto)
+            await digisac.enviar_texto_numero(numero, texto)
         except Exception:
-            log.exception("Falha ao avisar advogado")
+            log.exception("Falha ao avisar %s", "advogado" if numero == s.advogado_whatsapp else "equipe")
 
 
 def _divida(ctx: Contexto, *valores) -> float:

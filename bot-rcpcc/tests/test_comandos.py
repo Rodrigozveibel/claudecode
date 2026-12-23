@@ -507,3 +507,21 @@ def test_equipe_cadastrada_pelo_servidor(monkeypatch, tmp_path):
     assert c.get("/equipe?secret=x&adicionar=12977771111").json()["apresentados"] == 0  # já conhecido
     r = c.get("/equipe?secret=x&remover=12977771111").json()
     assert r["numeros"] == [] and r["contatos"] == {} and not comandos.eh_comandante("cli1")
+
+
+def test_aviso_de_cobranca_tambem_vai_para_a_equipe(tmp_path, monkeypatch):
+    import asyncio
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "eq.db"))
+    monkeypatch.setenv("ADVOGADO_WHATSAPP", "5512911110000")
+    monkeypatch.setenv("EQUIPE_WHATSAPP", "5512922220000")
+    from app import agent, config, db, digisac
+    config.settings.cache_clear(); db._conn = None
+    enviados = []
+
+    async def envia(numero, texto):
+        enviados.append(numero)
+    monkeypatch.setattr(digisac, "enviar_texto_numero", envia)
+    ctx = agent.Contexto(contact_id="q1", nome="Fulano")
+    asyncio.run(agent._avisar_advogado(ctx, "PAGAMENTO ATRASADO", "x"))
+    asyncio.run(agent._avisar_advogado(ctx, "Transferência para humano", "y"))
+    assert enviados == ["5512911110000", "5512922220000", "5512911110000"]
