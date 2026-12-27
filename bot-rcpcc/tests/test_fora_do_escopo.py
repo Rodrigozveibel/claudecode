@@ -239,7 +239,7 @@ def test_regua_acabada_sem_fechar_chamado_fecha_depois(amb, monkeypatch):
     assert db.get_conversa("z1")["status"] == db.get_conversa("z2")["status"] == "encerrado"
 
 
-def test_followup_tambem_para_outras_areas_mas_so_se_recente(amb, monkeypatch):
+def test_followup_outras_areas_e_sumido_ha_dias_vai_direto_a_despedida(amb, monkeypatch):
     db, main, agent, r = amb
     from app import followup
     agora = time.time()
@@ -255,5 +255,7 @@ def test_followup_tambem_para_outras_areas_mas_so_se_recente(amb, monkeypatch):
             return datetime(2026, 12, 10, 14, 0, tzinfo=tz)
     monkeypatch.setattr(main, "datetime", Hora)
     asyncio.run(main._rodar_followups(Path("/x"), mimetypes))
-    assert [c for c, _ in r["enviados"]] == ["g1"]
+    assert [c for c, _ in r["enviados"]] == ["g1", "g2"]
     assert "banco" not in r["enviados"][0][1].lower()
+    assert "protocolo de atendimento" in r["enviados"][1][1] or "encerrar" in r["enviados"][1][1]  # g2: despedida
+    assert r["fechados"] == ["g2"] and db.get_conversa("g2")["status"] == "encerrado"

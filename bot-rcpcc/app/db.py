@@ -147,11 +147,6 @@ def aguardando_equipe(antes_de: float) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-# Conversas de outras áreas (não RCPCC) também recebem lembretes, mas só se pararam há pouco: assim não se manda
-# "conseguiu ver minha mensagem?" para quem sumiu há semanas.
-JANELA_OUTROS_FLUXOS = 5 * 24 * 3600
-
-
 def conversas_em_silencio(status: tuple[str, ...], max_followups: int) -> list[dict]:
     """Leads RCPCC cuja última mensagem foi da Dani, sem humano no ticket e com follow-up pendente."""
     agora = time.time()
@@ -159,9 +154,8 @@ def conversas_em_silencio(status: tuple[str, ...], max_followups: int) -> list[d
     with _lock:
         rows = conn().execute(
             "SELECT contact_id, status, fluxo, followups, ultimo_contato, followup_em, service_id FROM conversas "
-            f"WHERE status IN ({marcas}) AND (fluxo='rcpcc' OR ultimo_contato > ?) AND followups < ? "
-            "AND ultimo_contato > 0 AND pausado_ate < ?",
-            (*status, agora - JANELA_OUTROS_FLUXOS, max_followups, agora),
+            f"WHERE status IN ({marcas}) AND followups < ? AND ultimo_contato > 0 AND pausado_ate < ?",
+            (*status, max_followups, agora),
         ).fetchall()
     return [dict(r) for r in rows]
 
@@ -173,9 +167,9 @@ def conversas_com_regua_acabada(status: tuple[str, ...], total: int) -> list[dic
     with _lock:
         rows = conn().execute(
             "SELECT contact_id, status, fluxo, followups, ultimo_contato, followup_em, service_id FROM conversas "
-            f"WHERE status IN ({marcas}) AND (fluxo='rcpcc' OR ultimo_contato > ?) AND followups >= ? "
-            "AND ultimo_contato > 0 AND pausado_ate < ? AND followup_em < ?",
-            (*status, agora - JANELA_OUTROS_FLUXOS, total, agora, agora - 3600),
+            f"WHERE status IN ({marcas}) AND followups >= ? AND ultimo_contato > 0 AND pausado_ate < ? "
+            "AND followup_em < ?",
+            (*status, total, agora, agora - 3600),
         ).fetchall()
     return [dict(r) for r in rows]
 

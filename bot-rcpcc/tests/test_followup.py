@@ -107,7 +107,7 @@ def test_loop_envia_so_o_que_venceu(tmp_path, monkeypatch):
     db.get_conversa("d"); db.salvar_conversa("d", fluxo="rcpcc", status="agendar_manual",
                                              ultimo_contato=agora - 3 * 3600)
     n = asyncio.run(main._rodar_followups(tmp_path, mimetypes))
-    assert n == 1 and enviados[0][0] == "a"
+    assert n == 2 and sorted(e[0] for e in enviados) == ["a", "c"]  # "c" é de outra área, mas também recebe
     assert db.get_conversa("a")["followups"] == 1
     assert asyncio.run(main._rodar_followups(tmp_path, mimetypes)) == 0  # o 2º só no dia seguinte
     config.settings.cache_clear(); db._conn = None

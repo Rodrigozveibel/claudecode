@@ -1530,6 +1530,8 @@ async def _rodar_followups(pasta, mimetypes) -> int:
         await _encerrar_por_silencio(c)
     for c in db.conversas_em_silencio(followup.STATUS_COM_FOLLOWUP, followup.TOTAL):
         n = c["followups"]
+        if n == 0 and c["status"] in followup.COM_ALERTA and agora - c["ultimo_contato"] > 3 * 24 * 3600:
+            n = followup.TOTAL - 1  # sumiu há dias: não pergunta "viu minha mensagem?", vai direto à despedida
         lead = db.get_lead(c["contact_id"])
         if c["status"] in followup.COM_ALERTA and not agent.descartado(lead) \
                 and _dispensada_no_historico(db.get_conversa(c["contact_id"])["mensagens"]) \
