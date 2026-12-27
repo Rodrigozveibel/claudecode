@@ -132,10 +132,21 @@ def proximo_envio(enviados: int, silencio_desde: float, ultimo_envio: float, fus
     return alvo.timestamp()
 
 
-def mensagem(status: str, enviados: int, nome: str, lead: dict | None = None) -> tuple[str, str | None]:
+GERAL = [
+    ("Oi{nome}! Conseguiu ver minha última mensagem? Me responde quando puder que eu já te ajudo por aqui.", None),
+    ("Bom dia{nome}! Só passando para saber se ainda posso te ajudar. Me conta um pouco mais da sua situação que eu "
+     "direciono você para a pessoa certa do escritório. Podemos continuar?", None),
+]
+
+
+def mensagem(status: str, enviados: int, nome: str, lead: dict | None = None,
+             fluxo: str | None = None) -> tuple[str, str | None]:
     primeiro = (nome or "").strip().split(" ")[0]
     if enviados == TOTAL - 1 and status in COM_ALERTA:
         return despedida(lead or {}, status, primeiro)[0], None
+    if fluxo and fluxo != "rcpcc" and status == "triagem":  # outras áreas: sem falar de dívida de banco
+        texto, material = GERAL[enviados]
+        return texto.format(nome=f", {primeiro}" if primeiro else ""), material
     texto, material = MENSAGENS[status][enviados]
     sabe_valor = (lead or {}).get("valor_divida_atual") or (lead or {}).get("valor_financiado")
     if status == "triagem" and enviados == 1 and sabe_valor:

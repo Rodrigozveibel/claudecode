@@ -237,3 +237,23 @@ def test_regua_acabada_sem_fechar_chamado_fecha_depois(amb, monkeypatch):
     asyncio.run(main._rodar_followups(Path("/x"), mimetypes))
     assert sorted(r["fechados"]) == ["z1", "z2"] and r["enviados"] == []
     assert db.get_conversa("z1")["status"] == db.get_conversa("z2")["status"] == "encerrado"
+
+
+def test_followup_tambem_para_outras_areas_mas_so_se_recente(amb, monkeypatch):
+    db, main, agent, r = amb
+    from app import followup
+    agora = time.time()
+    for cid, horas in (("g1", 30), ("g2", 24 * 12)):   # g2 sumiu há 12 dias: não recebe
+        db.get_conversa(cid); db.salvar_conversa(cid, fluxo="geral", status="triagem",
+                                                 ultimo_contato=agora - horas * 3600)
+    monkeypatch.setattr(followup, "proximo_envio", lambda *a: 0)
+
+    class Hora:
+        @staticmethod
+        def now(tz=None):
+            from datetime import datetime
+            return datetime(2026, 12, 10, 14, 0, tzinfo=tz)
+    monkeypatch.setattr(main, "datetime", Hora)
+    asyncio.run(main._rodar_followups(Path("/x"), mimetypes))
+    assert [c for c, _ in r["enviados"]] == ["g1"]
+    assert "banco" not in r["enviados"][0][1].lower()
