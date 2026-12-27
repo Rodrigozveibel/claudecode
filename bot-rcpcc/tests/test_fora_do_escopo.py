@@ -259,3 +259,38 @@ def test_followup_outras_areas_e_sumido_ha_dias_vai_direto_a_despedida(amb, monk
     assert "banco" not in r["enviados"][0][1].lower()
     assert "protocolo de atendimento" in r["enviados"][1][1] or "encerrar" in r["enviados"][1][1]  # g2: despedida
     assert r["fechados"] == ["g2"] and db.get_conversa("g2")["status"] == "encerrado"
+
+
+def test_segunda_mensagem_nao_cancela_a_resposta_em_andamento(amb, monkeypatch):
+    """Duas mensagens seguidas: a 1ª não pode se perder quando a 2ª chega enquanto a Dani já está respondendo."""
+    db, main, agent, r = amb
+    monkeypatch.setenv("DEBOUNCE_SEGUNDOS", "0")
+    from app import config
+    config.settings.cache_clear()
+    vistas, terminadas = [], []
+
+    async def cenario():
+        comecou, liberar = asyncio.Event(), asyncio.Event()
+
+        async def responder(ctx, historico, conteudo):
+            vistas.append(" ".join(b.get("text") or "" for b in conteudo))
+            comecou.set()
+            await liberar.wait()      # a resposta fica "em andamento" até a 2ª mensagem chegar
+            terminadas.append(1)
+            return "ok", historico
+        monkeypatch.setattr(agent, "responder", responder)
+        db.get_conversa("m1"); db.salvar_conversa("m1", fluxo="rcpcc")
+        main._timers.clear(); main._atendendo.clear(); main._locks.pop("m1", None)
+        main._pendentes["m1"] = [{"id": "1", "type": "chat", "text": "Santander nubank e inter"}]
+        main._reagendar("m1")
+        primeiro = main._timers["m1"]
+        await comecou.wait()
+        main._pendentes.setdefault("m1", []).append({"id": "2", "type": "chat", "text": "Parcelei mas nao consegui"})
+        main._reagendar("m1")
+        segundo = main._timers["m1"]
+        liberar.set()
+        await asyncio.gather(primeiro, segundo, return_exceptions=True)
+    asyncio.run(cenario())
+    todo = " ".join(vistas)
+    assert "Santander nubank e inter" in todo and "Parcelei" in todo
+    assert len(terminadas) == 2   # a 1ª resposta não foi cancelada no meio

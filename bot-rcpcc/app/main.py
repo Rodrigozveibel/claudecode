@@ -674,9 +674,7 @@ async def webhook(request: Request, secret: str = ""):
         return {"ok": True}  # webhook repetido
     if eh_advogado:  # ordens do advogado ("Dani, manda o contrato..."): mesma espera para juntar mensagens
         _pendentes.setdefault(cid, []).append(m)
-        if (t := _timers.get(cid)) and not t.done():
-            t.cancel()
-        _timers[cid] = asyncio.create_task(_processar_depois(cid))
+        _reagendar(cid)
         return {"ok": True}
 
     conv = db.get_conversa(cid)  # garante registro
@@ -689,10 +687,7 @@ async def webhook(request: Request, secret: str = ""):
         if fluxo == "rcpcc":
             asyncio.create_task(_etiquetar_lead_anuncio(cid))
     _pendentes.setdefault(cid, []).append(m)
-    t = _timers.get(cid)
-    if t and not t.done():
-        t.cancel()
-    _timers[cid] = asyncio.create_task(_processar_depois(cid))
+    _reagendar(cid)
     return {"ok": True}
 
 
@@ -700,6 +695,18 @@ def _coleta_pedida_pelo_advogado(cid: str) -> bool:
     """O advogado mandou a Dani preparar o contrato deste cliente: ela coleta os dados mesmo com o chamado no nome
     dele no Digisac. Se ele (ou alguém da equipe) escrever ao cliente, a conversa volta para a equipe."""
     return db.status_conversa(cid) == "coleta_dados" and bool(db.get_lead(cid).get("fechado_pelo_advogado"))
+
+
+_atendendo: set[str] = set()   # contatos cuja resposta já está sendo gerada (não pode ser cancelada)
+
+
+def _reagendar(cid: str) -> None:
+    """Chegou mais uma mensagem: reinicia a espera para juntar mensagens seguidas. Só cancela quem ainda está
+    ESPERANDO; resposta já em andamento termina (antes, a 2ª mensagem cancelava a 1ª no meio e a 1ª se perdia)."""
+    t = _timers.get(cid)
+    if t and not t.done() and cid not in _atendendo:
+        t.cancel()
+    _timers[cid] = asyncio.create_task(_processar_depois(cid))
 
 
 async def _processar_depois(cid: str):
@@ -711,7 +718,11 @@ async def _processar_depois(cid: str):
     async with lock:
         msgs = _pendentes.pop(cid, [])
         if msgs:
-            await _atender_seguro(cid, msgs)
+            _atendendo.add(cid)
+            try:
+                await _atender_seguro(cid, msgs)
+            finally:
+                _atendendo.discard(cid)
 
 
 # ---- Falha da IA (créditos da Anthropic, chave inválida, instabilidade) -------------------------------------------
